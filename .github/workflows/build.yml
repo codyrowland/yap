@@ -191,8 +191,52 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev libdbus-1-dev cmake clang
+
+      - name: Install Tauri CLI
+        run: |
+          archive="$RUNNER_TEMP/cargo-tauri.tgz"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.4/cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          echo "820ae3c7580ca637cad15f65638960ee2a96e5a491e224691c86d6f25e6c9e8a  $archive" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-tauri
+          cargo tauri --version
+
+      - name: Build and sign AppImage
+        working-directory: app/src-tauri
+        run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
+
+      - name: Check bundled libraries
+        run: |
+          appdir=$(ls -d app/src-tauri/target/release/bundle/appimage/*.AppDir)
+          ldd "$appdir/usr/bin/yap-app" | grep -E 'libsherpa-onnx-c-api.so => .*AppDir/usr/(bin/\.\./)?lib/'
+          ldd "$appdir/usr/bin/yap-app" | grep -E 'libonnxruntime.so => .*AppDir/usr/(bin/\.\./)?lib/'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yap-linux-x64
+          path: |
+            app/src-tauri/target/release/bundle/appimage/*.AppImage
+            app/src-tauri/target/release/bundle/appimage/*.AppImage.sig
+          if-no-files-found: error
+          retention-days: 7
+
   updater-manifest:
-    needs: [windows, macos]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -216,7 +260,8 @@ jobs:
             --argjson windows "$(entry "Yap_${version}_x64-setup.exe")" \
             --argjson arm "$(entry "Yap_${version}_aarch64.app.tar.gz")" \
             --argjson intel "$(entry "Yap_${version}_x64.app.tar.gz")" \
-            '{version: $version, pub_date: $date, platforms: {"windows-x86_64": $windows, "darwin-aarch64": $arm, "darwin-x86_64": $intel}}' \
+            --argjson linux "$(entry "Yap_${version}_amd64.AppImage")" \
+            '{version: $version, pub_date: $date, platforms: {"windows-x86_64": $windows, "darwin-aarch64": $arm, "darwin-x86_64": $intel, "linux-x86_64": $linux}}' \
             > latest.json
           cat latest.json
 
