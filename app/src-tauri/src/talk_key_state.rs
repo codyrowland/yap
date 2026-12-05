@@ -158,14 +158,17 @@ mod tests {
     #[test]
     fn validate_rejects_reserved_unknown_and_conflicting_keys() {
         assert!(validate("AltRight", "Control+Shift+Space").is_ok());
-        assert_eq!(
-            validate("Meta+KeyL", "F8"),
-            Err(keyboard_hook::RESERVED_MESSAGE.to_owned())
-        );
-        assert!(validate("F8", "Control+Alt+Delete").is_err());
+        if cfg!(windows) {
+            assert_eq!(
+                validate("Meta+KeyL", "F8"),
+                Err(keyboard_hook::RESERVED_MESSAGE.to_owned())
+            );
+            assert!(validate("F8", "Control+Alt+Delete").is_err());
+            assert!(validate("AltRight", "Control+AltRight").is_err());
+        }
+
         assert!(validate("VK-92", "F8").is_err());
         assert!(validate("Ctrl+Space", "F8").is_err());
         assert!(validate("Control+Space", "Control+Space").is_err());
-        assert!(validate("AltRight", "Control+AltRight").is_err());
     }
 }

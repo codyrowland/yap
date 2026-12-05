@@ -612,19 +612,19 @@ mod tests {
     fn speech_config_follows_the_selected_engine() {
         let mut settings = Settings::default();
         assert!(settings.speech_config().is_err());
-        settings.local_model_path = Some(r"C:\models\ggml-base.bin".into());
+        settings.local_model_path = Some("models/ggml-base.bin".into());
         assert!(matches!(
             settings.speech_config(),
             Ok(SpeechConfig::Local { model_id, adapter, .. })
                 if model_id == "base" && adapter == "whisper.cpp"
         ));
-        settings.local_model_path = Some(r"C:\models\parakeet-tdt-0.6b-v3".into());
+        settings.local_model_path = Some("models/parakeet-tdt-0.6b-v3".into());
         assert!(matches!(
             settings.speech_config(),
             Ok(SpeechConfig::Local { model_id, adapter, .. })
                 if model_id == "parakeet-tdt-0.6b-v3" && adapter == "sherpa-onnx"
         ));
-        settings.local_model_path = Some(r"C:\models\my-finetune.bin".into());
+        settings.local_model_path = Some("models/my-finetune.bin".into());
         assert!(matches!(
             settings.speech_config(),
             Ok(SpeechConfig::Local { adapter, .. }) if adapter == "whisper.cpp"
