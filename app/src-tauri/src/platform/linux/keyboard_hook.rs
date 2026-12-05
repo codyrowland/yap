@@ -1,14 +1,14 @@
 use std::ffi::CString;
 use std::mem::MaybeUninit;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use x11_dl::xinput2::{
-    XI_RawKeyPress, XI_RawKeyPressMask, XI_RawKeyRelease, XI_RawKeyReleaseMask, XIAllMasterDevices,
-    XIEventMask, XIRawEvent, XInput2,
+    XI_RawKeyPress, XI_RawKeyPressMask, XI_RawKeyRelease, XI_RawKeyReleaseMask, XIAllDevices,
+    XIAllMasterDevices, XIEventMask, XIRawEvent, XISlaveKeyboard, XInput2,
 };
 use x11_dl::xlib::{
     AnyKey, AnyModifier, ControlMask, Display, GenericEvent, GrabModeAsync, KeyPress, KeyRelease,
@@ -138,8 +138,17 @@ fn modifier_mask(shortcut: &Shortcut) -> u32 {
     .fold(0, |mask, (_, bit)| mask | bit)
 }
 
+static GRABBED: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+pub(super) fn grabbed(keycode: u32, modifiers: u32) -> bool {
+    GRABBED
+        .lock()
+        .is_ok_and(|grabbed| grabbed.contains(&(keycode, modifiers)))
+}
+
 fn grab(connection: &Connection, shortcuts: &[Shortcut; 2]) {
     let display = connection.display;
+    let mut grabbed = Vec::new();
     unsafe {
         let root = (connection.xlib.XDefaultRootWindow)(display);
         (connection.xlib.XUngrabKey)(display, AnyKey, AnyModifier, root);
@@ -151,6 +160,7 @@ fn grab(connection: &Connection, shortcuts: &[Shortcut; 2]) {
             let Some(code) = evdev_from_key(shortcut.key()) else {
                 continue;
             };
+            grabbed.push(((code + EVDEV_OFFSET) as u32, modifier_mask(shortcut)));
             super::x11::take_error();
             for lock in LOCK_MASKS {
                 (connection.xlib.XGrabKey)(
@@ -171,6 +181,9 @@ fn grab(connection: &Connection, shortcuts: &[Shortcut; 2]) {
                 ));
             }
         }
+    }
+    if let Ok(mut current) = GRABBED.lock() {
+        *current = grabbed;
     }
 }
 
@@ -193,6 +206,7 @@ struct Connection {
     xinput: XInput2,
     display: *mut Display,
     opcode: i32,
+    xtest_keyboard: i32,
 }
 
 impl Drop for Connection {
@@ -216,6 +230,7 @@ fn connect() -> Result<Connection, String> {
         xinput,
         display,
         opcode: 0,
+        xtest_keyboard: 0,
     };
     let name = CString::new("XInputExtension").unwrap_or_default();
     let (mut event, mut error) = (0, 0);
@@ -247,17 +262,40 @@ fn connect() -> Result<Connection, String> {
         (connection.xlib.XkbSetDetectableAutoRepeat)(display, 1, null_mut());
         (connection.xlib.XFlush)(display);
     }
+    connection.xtest_keyboard = xtest_keyboard(&connection);
     Ok(connection)
 }
 
-fn next_key(connection: &Connection) -> Option<(i32, bool)> {
+fn xtest_keyboard(connection: &Connection) -> i32 {
+    let mut count = 0;
+    let devices =
+        unsafe { (connection.xinput.XIQueryDevice)(connection.display, XIAllDevices, &mut count) };
+    if devices.is_null() {
+        return 0;
+    }
+
+    let found = unsafe { std::slice::from_raw_parts(devices, count.max(0) as usize) }
+        .iter()
+        .find(|device| {
+            device._use == XISlaveKeyboard
+                && !device.name.is_null()
+                && unsafe { std::ffi::CStr::from_ptr(device.name) }
+                    .to_string_lossy()
+                    .contains("XTEST")
+        })
+        .map_or(0, |device| device.deviceid);
+    unsafe { (connection.xinput.XIFreeDeviceInfo)(devices) };
+    found
+}
+
+fn next_key(connection: &Connection) -> Option<(i32, bool, bool)> {
     let mut event = MaybeUninit::<XEvent>::uninit();
     unsafe { (connection.xlib.XNextEvent)(connection.display, event.as_mut_ptr()) };
     let mut event = unsafe { event.assume_init() };
     let kind = event.get_type();
     if kind == KeyPress || kind == KeyRelease {
         let code = unsafe { event.key.keycode } as i32;
-        return Some((code - EVDEV_OFFSET, kind == KeyPress));
+        return Some((code - EVDEV_OFFSET, kind == KeyPress, false));
     }
 
     if kind != GenericEvent {
@@ -273,9 +311,17 @@ fn next_key(connection: &Connection) -> Option<(i32, bool)> {
 
     let raw = unsafe { &*(cookie.data as *const XIRawEvent) };
     let key = if raw.evtype == XI_RawKeyPress {
-        Some((raw.detail - EVDEV_OFFSET, true))
+        Some((
+            raw.detail - EVDEV_OFFSET,
+            true,
+            raw.sourceid == connection.xtest_keyboard,
+        ))
     } else if raw.evtype == XI_RawKeyRelease {
-        Some((raw.detail - EVDEV_OFFSET, false))
+        Some((
+            raw.detail - EVDEV_OFFSET,
+            false,
+            raw.sourceid == connection.xtest_keyboard,
+        ))
     } else {
         None
     };
@@ -307,7 +353,8 @@ pub fn start() -> Result<KeyboardHook, String> {
             }
 
             while unsafe { (connection.xlib.XPending)(connection.display) } > 0 {
-                if let Some((code, down)) = next_key(&connection)
+                if let Some((code, down, synthetic)) = next_key(&connection)
+                    && !(synthetic && super::take_synthetic_key())
                     && let Some(was_down) = down_keys.get_mut(code as usize)
                     && *was_down != down
                 {

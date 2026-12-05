@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use x11_dl::xlib::ShiftMask;
 use x11_dl::xtest::Xf86vmode as XTest;
 
 use super::x11::X;
@@ -167,6 +168,7 @@ impl Keyboard {
 
     fn tap(&self, code: u32, shift: bool) {
         let fake = self.xtest.XTestFakeKeyEvent;
+        super::note_synthetic_keys(if shift { 4 } else { 2 });
         unsafe {
             if shift {
                 fake(self.x.display, SHIFT_KEYCODE, 1, 0);
@@ -196,7 +198,9 @@ impl Keyboard {
 
     fn type_char(&self, character: char) -> bool {
         let sym = keysym(character);
-        if let Some((code, shift)) = self.find(sym) {
+        if let Some((code, shift)) = self.find(sym)
+            && !super::keyboard_hook::grabbed(code, if shift { ShiftMask } else { 0 })
+        {
             self.tap(code, shift);
             return true;
         }

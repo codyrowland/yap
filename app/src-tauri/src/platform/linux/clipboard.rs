@@ -82,6 +82,7 @@ fn chord(x: &X, xtest: &XTest, key: u64) -> bool {
     }
 
     let fake = xtest.XTestFakeKeyEvent;
+    super::note_synthetic_keys(4);
     unsafe {
         fake(x.display, control, 1, 0);
         fake(x.display, letter, 1, 0);
