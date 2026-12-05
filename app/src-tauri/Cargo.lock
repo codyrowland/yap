@@ -5634,6 +5634,7 @@ dependencies = [
  "whisper-rs",
  "windows 0.61.3",
  "windows-sys 0.61.2",
+ "x11-dl",
  "zip 2.6.1",
 ]
 

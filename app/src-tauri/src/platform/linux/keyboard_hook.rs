@@ -1,6 +1,19 @@
-use yap_app::talk_keys::{Key, Modifier};
+use std::ffi::CString;
+use std::mem::MaybeUninit;
+use std::ptr::null;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-use super::NOT_YET;
+use x11_dl::xinput2::{
+    XI_RawKeyPress, XI_RawKeyPressMask, XI_RawKeyRelease, XI_RawKeyReleaseMask, XIAllMasterDevices,
+    XIEventMask, XIRawEvent, XInput2,
+};
+use x11_dl::xlib::{Display, GenericEvent, XEvent, Xlib};
+use yap_app::talk_keys::{Key, Modifier, Side};
+
+use crate::talk_key_state;
 
 pub const ALTGR_ADDS_CTRL: bool = false;
 
@@ -8,9 +21,255 @@ pub const RESERVED_SHORTCUTS: &[(&[Modifier], Key)] = &[];
 
 pub const RESERVED_MESSAGE: &str = "Linux reserves this shortcut";
 
-pub struct KeyboardHook;
+const EVDEV_OFFSET: i32 = 8;
+const POLL: Duration = Duration::from_millis(10);
+
+fn key_from_evdev(code: i32) -> Key {
+    let modifier = Key::Modifier;
+    match code {
+        29 => modifier(Modifier::Ctrl, Side::Left),
+        97 => modifier(Modifier::Ctrl, Side::Right),
+        56 => modifier(Modifier::Alt, Side::Left),
+        100 => modifier(Modifier::Alt, Side::Right),
+        42 => modifier(Modifier::Shift, Side::Left),
+        54 => modifier(Modifier::Shift, Side::Right),
+        125 => modifier(Modifier::Meta, Side::Left),
+        126 => modifier(Modifier::Meta, Side::Right),
+        30 => Key::Letter('A'),
+        48 => Key::Letter('B'),
+        46 => Key::Letter('C'),
+        32 => Key::Letter('D'),
+        18 => Key::Letter('E'),
+        33 => Key::Letter('F'),
+        34 => Key::Letter('G'),
+        35 => Key::Letter('H'),
+        23 => Key::Letter('I'),
+        36 => Key::Letter('J'),
+        37 => Key::Letter('K'),
+        38 => Key::Letter('L'),
+        50 => Key::Letter('M'),
+        49 => Key::Letter('N'),
+        24 => Key::Letter('O'),
+        25 => Key::Letter('P'),
+        16 => Key::Letter('Q'),
+        19 => Key::Letter('R'),
+        31 => Key::Letter('S'),
+        20 => Key::Letter('T'),
+        22 => Key::Letter('U'),
+        47 => Key::Letter('V'),
+        17 => Key::Letter('W'),
+        45 => Key::Letter('X'),
+        21 => Key::Letter('Y'),
+        44 => Key::Letter('Z'),
+        11 => Key::Digit(0),
+        2..=10 => Key::Digit((code - 1) as u8),
+        59..=68 => Key::Function((code - 58) as u8),
+        87 => Key::Function(11),
+        88 => Key::Function(12),
+        183..=194 => Key::Function((code - 170) as u8),
+        82 => Key::Numpad(0),
+        79 => Key::Numpad(1),
+        80 => Key::Numpad(2),
+        81 => Key::Numpad(3),
+        75 => Key::Numpad(4),
+        76 => Key::Numpad(5),
+        77 => Key::Numpad(6),
+        71 => Key::Numpad(7),
+        72 => Key::Numpad(8),
+        73 => Key::Numpad(9),
+        1 => Key::Escape,
+        57 => Key::Space,
+        15 => Key::Tab,
+        28 => Key::Enter,
+        14 => Key::Backspace,
+        111 => Key::Delete,
+        110 => Key::Insert,
+        102 => Key::Home,
+        107 => Key::End,
+        104 => Key::PageUp,
+        109 => Key::PageDown,
+        105 => Key::Left,
+        103 => Key::Up,
+        106 => Key::Right,
+        108 => Key::Down,
+        39 => Key::Semicolon,
+        13 => Key::Equals,
+        51 => Key::Comma,
+        12 => Key::Minus,
+        52 => Key::Period,
+        53 => Key::Slash,
+        41 => Key::Backtick,
+        26 => Key::LeftBracket,
+        43 => Key::Backslash,
+        27 => Key::RightBracket,
+        40 => Key::Quote,
+        86 => Key::IntlBackslash,
+        58 => Key::CapsLock,
+        69 => Key::NumLock,
+        70 => Key::ScrollLock,
+        119 => Key::Pause,
+        127 => Key::ContextMenu,
+        78 => Key::NumpadAdd,
+        74 => Key::NumpadSubtract,
+        55 => Key::NumpadMultiply,
+        98 => Key::NumpadDivide,
+        83 => Key::NumpadDecimal,
+        _ => Key::Native(code as u32),
+    }
+}
+
+pub struct KeyboardHook {
+    running: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for KeyboardHook {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Connection {
+    xlib: Xlib,
+    xinput: XInput2,
+    display: *mut Display,
+    opcode: i32,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        unsafe { (self.xlib.XCloseDisplay)(self.display) };
+    }
+}
+
+fn connect() -> Result<Connection, String> {
+    let xlib = Xlib::open().map_err(|error| error.to_string())?;
+    let xinput = XInput2::open().map_err(|error| error.to_string())?;
+    let display = unsafe { (xlib.XOpenDisplay)(null()) };
+    if display.is_null() {
+        return Err("no X11 display (Wayland isn't supported yet)".to_owned());
+    }
+
+    let mut connection = Connection {
+        xlib,
+        xinput,
+        display,
+        opcode: 0,
+    };
+    let name = CString::new("XInputExtension").unwrap_or_default();
+    let (mut event, mut error) = (0, 0);
+    let found = unsafe {
+        (connection.xlib.XQueryExtension)(
+            display,
+            name.as_ptr(),
+            &mut connection.opcode,
+            &mut event,
+            &mut error,
+        )
+    };
+    let (mut major, mut minor) = (2, 0);
+    if found == 0
+        || unsafe { (connection.xinput.XIQueryVersion)(display, &mut major, &mut minor) } != 0
+    {
+        return Err("the X server has no XInput2".to_owned());
+    }
+
+    let mut bits = (XI_RawKeyPressMask | XI_RawKeyReleaseMask).to_le_bytes();
+    let mut mask = XIEventMask {
+        deviceid: XIAllMasterDevices,
+        mask_len: bits.len() as i32,
+        mask: bits.as_mut_ptr(),
+    };
+    unsafe {
+        let root = (connection.xlib.XDefaultRootWindow)(display);
+        (connection.xinput.XISelectEvents)(display, root, &mut mask, 1);
+        (connection.xlib.XFlush)(display);
+    }
+    Ok(connection)
+}
+
+fn next_key(connection: &Connection) -> Option<(i32, bool)> {
+    let mut event = MaybeUninit::<XEvent>::uninit();
+    unsafe { (connection.xlib.XNextEvent)(connection.display, event.as_mut_ptr()) };
+    let mut event = unsafe { event.assume_init() };
+    if event.get_type() != GenericEvent {
+        return None;
+    }
+
+    let cookie = unsafe { &mut event.generic_event_cookie };
+    if cookie.extension != connection.opcode
+        || unsafe { (connection.xlib.XGetEventData)(connection.display, cookie) } == 0
+    {
+        return None;
+    }
+
+    let raw = unsafe { &*(cookie.data as *const XIRawEvent) };
+    let key = if raw.evtype == XI_RawKeyPress {
+        Some((raw.detail - EVDEV_OFFSET, true))
+    } else if raw.evtype == XI_RawKeyRelease {
+        Some((raw.detail - EVDEV_OFFSET, false))
+    } else {
+        None
+    };
+    unsafe { (connection.xlib.XFreeEventData)(connection.display, cookie) };
+    key
+}
 
 pub fn start() -> Result<KeyboardHook, String> {
-    crate::logfile::write(&format!("talk keys: listening {NOT_YET}"));
-    Ok(KeyboardHook)
+    let running = Arc::new(AtomicBool::new(true));
+    let enabled = Arc::clone(&running);
+    let thread = std::thread::spawn(move || {
+        let connection = match connect() {
+            Ok(connection) => connection,
+            Err(why) => {
+                crate::logfile::write(&format!("talk keys: can't listen: {why}"));
+                return;
+            }
+        };
+        crate::logfile::write("talk keys: listening for XInput2 raw key events");
+        while enabled.load(Ordering::Acquire) {
+            while unsafe { (connection.xlib.XPending)(connection.display) } > 0 {
+                if let Some((code, down)) = next_key(&connection) {
+                    talk_key_state::on_key(
+                        key_from_evdev(code),
+                        down,
+                        !down,
+                        crate::platform::foreground_window,
+                    );
+                }
+            }
+            std::thread::sleep(POLL);
+        }
+
+        crate::logfile::write("talk-key hook stopped");
+    });
+    Ok(KeyboardHook {
+        running,
+        thread: Some(thread),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evdev_codes_map_to_keys() {
+        assert_eq!(
+            key_from_evdev(100),
+            Key::Modifier(Modifier::Alt, Side::Right)
+        );
+        assert_eq!(key_from_evdev(57), Key::Space);
+        assert_eq!(key_from_evdev(30), Key::Letter('A'));
+        assert_eq!(key_from_evdev(2), Key::Digit(1));
+        assert_eq!(key_from_evdev(11), Key::Digit(0));
+        assert_eq!(key_from_evdev(59), Key::Function(1));
+        assert_eq!(key_from_evdev(88), Key::Function(12));
+        assert_eq!(key_from_evdev(183), Key::Function(13));
+        assert_eq!(key_from_evdev(194), Key::Function(24));
+        assert_eq!(key_from_evdev(240), Key::Native(240));
+    }
 }
