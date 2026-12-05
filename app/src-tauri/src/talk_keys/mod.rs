@@ -212,6 +212,10 @@ impl TalkKeys {
         Ok(())
     }
 
+    pub fn shortcuts(&self) -> [Shortcut; 2] {
+        [self.hold, self.toggle]
+    }
+
     pub fn set_shortcuts(&mut self, hold: Shortcut, toggle: Shortcut) {
         self.hold = hold;
         self.toggle = toggle;

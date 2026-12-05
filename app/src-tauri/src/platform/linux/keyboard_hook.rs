@@ -1,8 +1,9 @@
 use std::ffi::CString;
 use std::mem::MaybeUninit;
-use std::ptr::null;
+use std::os::raw::c_int;
+use std::ptr::{null, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -10,8 +11,11 @@ use x11_dl::xinput2::{
     XI_RawKeyPress, XI_RawKeyPressMask, XI_RawKeyRelease, XI_RawKeyReleaseMask, XIAllMasterDevices,
     XIEventMask, XIRawEvent, XInput2,
 };
-use x11_dl::xlib::{Display, GenericEvent, XEvent, Xlib};
-use yap_app::talk_keys::{Key, Modifier, Side};
+use x11_dl::xlib::{
+    AnyKey, AnyModifier, ControlMask, Display, GenericEvent, GrabModeAsync, LockMask, Mod1Mask,
+    Mod2Mask, Mod4Mask, ShiftMask, XErrorEvent, XEvent, Xlib,
+};
+use yap_app::talk_keys::{Key, Modifier, Shortcut, Side};
 
 use crate::talk_key_state;
 
@@ -23,6 +27,25 @@ pub const RESERVED_MESSAGE: &str = "Linux reserves this shortcut";
 
 const EVDEV_OFFSET: i32 = 8;
 const POLL: Duration = Duration::from_millis(10);
+const LOCK_MASKS: [u32; 4] = [0, LockMask, Mod2Mask, LockMask | Mod2Mask];
+
+static OWN_DISPLAY: AtomicPtr<Display> = AtomicPtr::new(null_mut());
+static PREVIOUS_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static GRAB_FAILED: AtomicBool = AtomicBool::new(false);
+
+type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int;
+
+unsafe extern "C" fn on_error(display: *mut Display, event: *mut XErrorEvent) -> c_int {
+    if display == OWN_DISPLAY.load(Ordering::Acquire) {
+        GRAB_FAILED.store(true, Ordering::Release);
+        return 0;
+    }
+
+    match PREVIOUS_HANDLER.load(Ordering::Acquire) {
+        0 => 0,
+        previous => unsafe { std::mem::transmute::<usize, ErrorHandler>(previous)(display, event) },
+    }
+}
 
 fn key_from_evdev(code: i32) -> Key {
     let modifier = Key::Modifier;
@@ -118,6 +141,58 @@ fn key_from_evdev(code: i32) -> Key {
     }
 }
 
+fn evdev_from_key(key: Key) -> Option<i32> {
+    (0..248).find(|code| key_from_evdev(*code) == key)
+}
+
+fn modifier_mask(shortcut: &Shortcut) -> u32 {
+    [
+        (Modifier::Ctrl, ControlMask),
+        (Modifier::Shift, ShiftMask),
+        (Modifier::Alt, Mod1Mask),
+        (Modifier::Meta, Mod4Mask),
+    ]
+    .into_iter()
+    .filter(|(modifier, _)| shortcut.uses(&[*modifier], shortcut.key()))
+    .fold(0, |mask, (_, bit)| mask | bit)
+}
+
+fn grab(connection: &Connection, shortcuts: &[Shortcut; 2]) {
+    let display = connection.display;
+    unsafe {
+        let root = (connection.xlib.XDefaultRootWindow)(display);
+        (connection.xlib.XUngrabKey)(display, AnyKey, AnyModifier, root);
+        for shortcut in shortcuts {
+            if shortcut.key().modifier().is_some() {
+                continue;
+            }
+
+            let Some(code) = evdev_from_key(shortcut.key()) else {
+                continue;
+            };
+            GRAB_FAILED.store(false, Ordering::Release);
+            for lock in LOCK_MASKS {
+                (connection.xlib.XGrabKey)(
+                    display,
+                    code + EVDEV_OFFSET,
+                    modifier_mask(shortcut) | lock,
+                    root,
+                    0,
+                    GrabModeAsync,
+                    GrabModeAsync,
+                );
+            }
+            (connection.xlib.XSync)(display, 0);
+            if GRAB_FAILED.load(Ordering::Acquire) {
+                crate::logfile::write(&format!(
+                    "talk keys: another app already uses {:?}, so it also reaches the focused app",
+                    shortcut.key()
+                ));
+            }
+        }
+    }
+}
+
 pub struct KeyboardHook {
     running: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -141,6 +216,7 @@ struct Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        OWN_DISPLAY.store(null_mut(), Ordering::Release);
         unsafe { (self.xlib.XCloseDisplay)(self.display) };
     }
 }
@@ -153,6 +229,12 @@ fn connect() -> Result<Connection, String> {
         return Err("no X11 display (Wayland isn't supported yet)".to_owned());
     }
 
+    OWN_DISPLAY.store(display, Ordering::Release);
+    let previous = unsafe { (xlib.XSetErrorHandler)(Some(on_error)) };
+    PREVIOUS_HANDLER.store(
+        previous.map_or(0, |handler| handler as usize),
+        Ordering::Release,
+    );
     let mut connection = Connection {
         xlib,
         xinput,
@@ -230,7 +312,16 @@ pub fn start() -> Result<KeyboardHook, String> {
             }
         };
         crate::logfile::write("talk keys: listening for XInput2 raw key events");
+        let mut grabbed = None;
         while enabled.load(Ordering::Acquire) {
+            let shortcuts = talk_key_state::shortcuts();
+            if shortcuts != grabbed
+                && let Some(current) = &shortcuts
+            {
+                grab(&connection, current);
+                grabbed = shortcuts;
+            }
+
             while unsafe { (connection.xlib.XPending)(connection.display) } > 0 {
                 if let Some((code, down)) = next_key(&connection) {
                     talk_key_state::on_key(
@@ -271,5 +362,16 @@ mod tests {
         assert_eq!(key_from_evdev(183), Key::Function(13));
         assert_eq!(key_from_evdev(194), Key::Function(24));
         assert_eq!(key_from_evdev(240), Key::Native(240));
+    }
+
+    #[test]
+    fn shortcuts_map_to_grab_keys_and_masks() {
+        let shortcut = Shortcut::parse("Control+Shift+Space").unwrap();
+        assert_eq!(evdev_from_key(shortcut.key()), Some(57));
+        assert_eq!(modifier_mask(&shortcut), ControlMask | ShiftMask);
+        let shortcut = Shortcut::parse("AltRight+Meta+KeyD").unwrap();
+        assert_eq!(evdev_from_key(shortcut.key()), Some(32));
+        assert_eq!(modifier_mask(&shortcut), Mod1Mask | Mod4Mask);
+        assert_eq!(modifier_mask(&Shortcut::parse("F8").unwrap()), 0);
     }
 }

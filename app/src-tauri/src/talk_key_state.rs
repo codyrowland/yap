@@ -127,6 +127,11 @@ pub fn update_shortcut(
     Ok(())
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn shortcuts() -> Option<[Shortcut; 2]> {
+    state().ok().map(|state| state.shortcuts())
+}
+
 pub fn finish() {
     if let Ok(mut state) = state() {
         state.finish();
