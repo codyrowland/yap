@@ -3,7 +3,7 @@
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Rect};
+use tauri::{App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect};
 
 use crate::commands::tray::show_main;
 
@@ -73,6 +73,10 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let history = MenuItem::with_id(app, "history", "History…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Yap", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&history, &settings, &quit])?;
+    if cfg!(target_os = "linux") {
+        let popover = MenuItem::with_id(app, "popover", "Quick settings…", true, None::<&str>)?;
+        menu.prepend(&popover)?;
+    }
     let mut builder = TrayIconBuilder::with_id("yap");
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
@@ -90,6 +94,15 @@ pub fn install(app: &App) -> tauri::Result<()> {
                 let _ = show_main(app, "history");
             }
             "quit" => crate::shutdown(app),
+            "popover" => {
+                if let Ok(cursor) = app.cursor_position() {
+                    let rect = Rect {
+                        position: cursor.into(),
+                        size: PhysicalSize::new(0, 0).into(),
+                    };
+                    toggle_popover(app, rect);
+                }
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
