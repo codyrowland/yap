@@ -1,7 +1,55 @@
 use std::ffi::CString;
+use std::os::raw::c_int;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, Once};
 
-use x11_dl::xlib::{Display, Xlib};
+use x11_dl::xlib::{Display, XErrorEvent, Xlib};
+
+type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int;
+
+static OWN_DISPLAYS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static PREVIOUS_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static ERROR_SEEN: AtomicBool = AtomicBool::new(false);
+static INSTALL: Once = Once::new();
+
+unsafe extern "C" fn on_error(display: *mut Display, event: *mut XErrorEvent) -> c_int {
+    let own = OWN_DISPLAYS
+        .lock()
+        .is_ok_and(|displays| displays.contains(&(display as usize)));
+    if own {
+        ERROR_SEEN.store(true, Ordering::Release);
+        return 0;
+    }
+
+    match PREVIOUS_HANDLER.load(Ordering::Acquire) {
+        0 => 0,
+        previous => unsafe { std::mem::transmute::<usize, ErrorHandler>(previous)(display, event) },
+    }
+}
+
+pub fn watch_errors(xlib: &Xlib, display: *mut Display) {
+    INSTALL.call_once(|| {
+        let previous = unsafe { (xlib.XSetErrorHandler)(Some(on_error)) };
+        PREVIOUS_HANDLER.store(
+            previous.map_or(0, |handler| handler as usize),
+            Ordering::Release,
+        );
+    });
+    if let Ok(mut displays) = OWN_DISPLAYS.lock() {
+        displays.push(display as usize);
+    }
+}
+
+pub fn unwatch_errors(display: *mut Display) {
+    if let Ok(mut displays) = OWN_DISPLAYS.lock() {
+        displays.retain(|own| *own != display as usize);
+    }
+}
+
+pub fn take_error() -> bool {
+    ERROR_SEEN.swap(false, Ordering::AcqRel)
+}
 
 pub struct X {
     pub xlib: Xlib,
@@ -10,6 +58,7 @@ pub struct X {
 
 impl Drop for X {
     fn drop(&mut self) {
+        unwatch_errors(self.display);
         unsafe { (self.xlib.XCloseDisplay)(self.display) };
     }
 }
@@ -22,6 +71,7 @@ impl X {
             return None;
         }
 
+        watch_errors(&xlib, display);
         Some(X { xlib, display })
     }
 

@@ -5,8 +5,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use x11_dl::xlib::{
-    AnyPropertyType, CurrentTime, PropModeReplace, SelectionClear, SelectionNotify,
-    SelectionRequest, XA_ATOM, XEvent, XSelectionEvent, XSelectionRequestEvent,
+    AnyPropertyType, CurrentTime, NoEventMask, PropModeReplace, PropertyChangeMask, PropertyDelete,
+    PropertyNotify, SelectionClear, SelectionNotify, SelectionRequest, XA_ATOM, XEvent,
+    XPropertyEvent, XSelectionEvent, XSelectionRequestEvent,
 };
 use x11_dl::xtest::Xf86vmode as XTest;
 
@@ -20,6 +21,8 @@ const CONVERT_TIMEOUT: Duration = Duration::from_millis(500);
 const PASTE_TIMEOUT: Duration = Duration::from_secs(1);
 const PASTE_SETTLE: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(10);
+const CHUNK: usize = 64 * 1024;
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 const TEXT_TARGETS: [&str; 5] = [
     "UTF8_STRING",
     "STRING",
@@ -50,6 +53,14 @@ struct Item {
     data: Vec<u8>,
 }
 
+struct Transfer {
+    requestor: u64,
+    property: u64,
+    item: Item,
+    sent: usize,
+    last: Instant,
+}
+
 struct Clipboard {
     x: X,
     xtest: XTest,
@@ -60,6 +71,7 @@ struct Clipboard {
     property: u64,
     contents: Vec<Item>,
     transcript_served: bool,
+    transfers: Vec<Transfer>,
 }
 
 fn chord(x: &X, xtest: &XTest, key: u64) -> bool {
@@ -108,6 +120,7 @@ impl Clipboard {
             property,
             contents: Vec::new(),
             transcript_served: false,
+            transfers: Vec::new(),
         })
     }
 
@@ -140,6 +153,33 @@ impl Clipboard {
                     atoms.len() as i32,
                 )
             };
+            true
+        } else if let Some(item) = self
+            .contents
+            .iter()
+            .find(|item| item.target == request.target && item.data.len() > CHUNK)
+        {
+            let size = [item.data.len() as std::os::raw::c_long];
+            unsafe {
+                (self.x.xlib.XSelectInput)(display, request.requestor, PropertyChangeMask);
+                change(
+                    display,
+                    request.requestor,
+                    property,
+                    self.incr,
+                    32,
+                    PropModeReplace,
+                    size.as_ptr().cast(),
+                    1,
+                )
+            };
+            self.transfers.push(Transfer {
+                requestor: request.requestor,
+                property,
+                item: item.clone(),
+                sent: 0,
+                last: Instant::now(),
+            });
             true
         } else if let Some(item) = self
             .contents
@@ -185,7 +225,51 @@ impl Clipboard {
         }
     }
 
+    fn send_chunk(&mut self, event: &XPropertyEvent) {
+        if event.state != PropertyDelete {
+            return;
+        }
+
+        let Some(index) = self.transfers.iter().position(|transfer| {
+            transfer.requestor == event.window && transfer.property == event.atom
+        }) else {
+            return;
+        };
+        let transfer = &mut self.transfers[index];
+        let unit = byte_len(transfer.item.format, 1);
+        let bytes = (transfer.item.data.len() - transfer.sent).min(CHUNK / unit * unit);
+        let chunk = &transfer.item.data[transfer.sent..transfer.sent + bytes];
+        unsafe {
+            (self.x.xlib.XChangeProperty)(
+                self.x.display,
+                transfer.requestor,
+                transfer.property,
+                transfer.item.kind,
+                transfer.item.format,
+                PropModeReplace,
+                chunk.as_ptr(),
+                (bytes / unit) as i32,
+            );
+        }
+        transfer.sent += bytes;
+        transfer.last = Instant::now();
+        if bytes == 0 {
+            let requestor = transfer.requestor;
+            self.transfers.remove(index);
+            if !self
+                .transfers
+                .iter()
+                .any(|transfer| transfer.requestor == requestor)
+            {
+                unsafe { (self.x.xlib.XSelectInput)(self.x.display, requestor, NoEventMask) };
+            }
+        }
+        unsafe { (self.x.xlib.XFlush)(self.x.display) };
+    }
+
     fn pump(&mut self) -> Option<XSelectionEvent> {
+        self.transfers
+            .retain(|transfer| transfer.last.elapsed() < TRANSFER_TIMEOUT);
         while unsafe { (self.x.xlib.XPending)(self.x.display) } > 0 {
             let mut event = MaybeUninit::<XEvent>::uninit();
             unsafe { (self.x.xlib.XNextEvent)(self.x.display, event.as_mut_ptr()) };
@@ -193,6 +277,8 @@ impl Clipboard {
             let kind = event.get_type();
             if kind == SelectionRequest {
                 self.serve(unsafe { &event.selection_request });
+            } else if kind == PropertyNotify {
+                self.send_chunk(unsafe { &event.property });
             } else if kind == SelectionClear {
                 self.contents.clear();
             } else if kind == SelectionNotify {
@@ -270,7 +356,11 @@ impl Clipboard {
                 if notify.property == 0 {
                     return None;
                 }
-                return self.read_property().map(|item| Item { target, ..item });
+                let item = self.read_property()?;
+                if item.kind == self.incr {
+                    return self.read_incr().map(|item| Item { target, ..item });
+                }
+                return Some(Item { target, ..item });
             }
             if Instant::now() >= deadline {
                 return None;
@@ -279,16 +369,26 @@ impl Clipboard {
         }
     }
 
-    fn drain_incr(&mut self) {
+    fn read_incr(&mut self) -> Option<Item> {
+        let mut whole: Option<Item> = None;
         let mut deadline = Instant::now() + CONVERT_TIMEOUT;
         while Instant::now() < deadline {
             self.pump();
-            match self.read_property() {
-                Some(chunk) if chunk.count == 0 => return,
-                Some(_) => deadline = Instant::now() + CONVERT_TIMEOUT,
-                None => std::thread::sleep(POLL),
+            match (self.read_property(), &mut whole) {
+                (Some(chunk), _) if chunk.count == 0 => return whole,
+                (Some(chunk), Some(whole)) => {
+                    whole.count += chunk.count;
+                    whole.data.extend_from_slice(&chunk.data);
+                    deadline = Instant::now() + CONVERT_TIMEOUT;
+                }
+                (Some(chunk), None) => {
+                    whole = Some(chunk);
+                    deadline = Instant::now() + CONVERT_TIMEOUT;
+                }
+                (None, _) => std::thread::sleep(POLL),
             }
         }
+        None
     }
 
     fn save(&mut self) -> Result<Vec<Item>, String> {
@@ -319,10 +419,6 @@ impl Clipboard {
                 continue;
             }
             if let Some(item) = self.convert(target) {
-                if item.kind == self.incr {
-                    self.drain_incr();
-                    return Err("the clipboard holds too much to restore".to_owned());
-                }
                 saved.push(item);
             }
         }

@@ -1,9 +1,8 @@
 use std::ffi::CString;
 use std::mem::MaybeUninit;
-use std::os::raw::c_int;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -13,7 +12,7 @@ use x11_dl::xinput2::{
 };
 use x11_dl::xlib::{
     AnyKey, AnyModifier, ControlMask, Display, GenericEvent, GrabModeAsync, KeyPress, KeyRelease,
-    LockMask, Mod1Mask, Mod2Mask, Mod4Mask, ShiftMask, XErrorEvent, XEvent, Xlib,
+    LockMask, Mod1Mask, Mod2Mask, Mod4Mask, ShiftMask, XEvent, Xlib,
 };
 use yap_app::talk_keys::{Key, Modifier, Shortcut, Side};
 
@@ -28,24 +27,6 @@ pub const RESERVED_MESSAGE: &str = "Linux reserves this shortcut";
 const EVDEV_OFFSET: i32 = 8;
 const POLL: Duration = Duration::from_millis(10);
 const LOCK_MASKS: [u32; 4] = [0, LockMask, Mod2Mask, LockMask | Mod2Mask];
-
-static OWN_DISPLAY: AtomicPtr<Display> = AtomicPtr::new(null_mut());
-static PREVIOUS_HANDLER: AtomicUsize = AtomicUsize::new(0);
-static GRAB_FAILED: AtomicBool = AtomicBool::new(false);
-
-type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int;
-
-unsafe extern "C" fn on_error(display: *mut Display, event: *mut XErrorEvent) -> c_int {
-    if display == OWN_DISPLAY.load(Ordering::Acquire) {
-        GRAB_FAILED.store(true, Ordering::Release);
-        return 0;
-    }
-
-    match PREVIOUS_HANDLER.load(Ordering::Acquire) {
-        0 => 0,
-        previous => unsafe { std::mem::transmute::<usize, ErrorHandler>(previous)(display, event) },
-    }
-}
 
 fn key_from_evdev(code: i32) -> Key {
     let modifier = Key::Modifier;
@@ -170,7 +151,7 @@ fn grab(connection: &Connection, shortcuts: &[Shortcut; 2]) {
             let Some(code) = evdev_from_key(shortcut.key()) else {
                 continue;
             };
-            GRAB_FAILED.store(false, Ordering::Release);
+            super::x11::take_error();
             for lock in LOCK_MASKS {
                 (connection.xlib.XGrabKey)(
                     display,
@@ -183,7 +164,7 @@ fn grab(connection: &Connection, shortcuts: &[Shortcut; 2]) {
                 );
             }
             (connection.xlib.XSync)(display, 0);
-            if GRAB_FAILED.load(Ordering::Acquire) {
+            if super::x11::take_error() {
                 crate::logfile::write(&format!(
                     "talk keys: another app already uses {:?}, so it also reaches the focused app",
                     shortcut.key()
@@ -216,7 +197,7 @@ struct Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        OWN_DISPLAY.store(null_mut(), Ordering::Release);
+        super::x11::unwatch_errors(self.display);
         unsafe { (self.xlib.XCloseDisplay)(self.display) };
     }
 }
@@ -229,12 +210,7 @@ fn connect() -> Result<Connection, String> {
         return Err("no X11 display (Wayland isn't supported yet)".to_owned());
     }
 
-    OWN_DISPLAY.store(display, Ordering::Release);
-    let previous = unsafe { (xlib.XSetErrorHandler)(Some(on_error)) };
-    PREVIOUS_HANDLER.store(
-        previous.map_or(0, |handler| handler as usize),
-        Ordering::Release,
-    );
+    super::x11::watch_errors(&xlib, display);
     let mut connection = Connection {
         xlib,
         xinput,
