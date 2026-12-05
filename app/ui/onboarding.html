@@ -129,6 +129,7 @@
     document.querySelectorAll('.credential-store').forEach(store => { store.textContent = Credentials.store; });
     const accessMissing = mac ? 'Turn on Yap in System Settings › Privacy & Security › Accessibility, then check again.' : 'Windows UI Automation could not start.';
     if (mac) document.getElementById('access-hint').textContent = 'To hear your talk keys and type into other apps.';
+    if (/Linux/.test(navigator.userAgent)) document.getElementById('access-hint').textContent = 'Linux doesn’t need a separate grant, but Yap needs an X11 session; Wayland isn’t supported yet.';
     let models = [];
     let selectedModel = 'parakeet-tdt-0.6b-v3';
     let saved = null;
