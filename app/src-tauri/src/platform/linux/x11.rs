@@ -112,6 +112,35 @@ impl X {
         value.filter(|value| *value != 0)
     }
 
+    pub fn bytes(&self, window: u64, property: &str) -> Option<Vec<u8>> {
+        let (mut kind, mut format, mut count, mut remaining) = (0, 0, 0, 0);
+        let mut data = null_mut();
+        let status = unsafe {
+            (self.xlib.XGetWindowProperty)(
+                self.display,
+                window,
+                self.atom(property),
+                0,
+                1024,
+                0,
+                0,
+                &mut kind,
+                &mut format,
+                &mut count,
+                &mut remaining,
+                &mut data,
+            )
+        };
+        if status != 0 || data.is_null() {
+            return None;
+        }
+
+        let bytes = (format == 8)
+            .then(|| unsafe { std::slice::from_raw_parts(data, count as usize) }.to_vec());
+        unsafe { (self.xlib.XFree)(data.cast()) };
+        bytes
+    }
+
     pub fn parent(&self, window: u64) -> Option<u64> {
         let (mut root, mut parent, mut children, mut count) = (0, 0, null_mut(), 0);
         let ok = unsafe {

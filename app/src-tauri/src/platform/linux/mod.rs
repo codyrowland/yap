@@ -11,8 +11,6 @@ mod x11;
 
 pub const FILE_MANAGER: &str = "xdg-open";
 
-const NOT_YET: &str = "isn't available on Linux yet";
-
 static SYNTHETIC_KEYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn note_synthetic_keys(count: usize) {

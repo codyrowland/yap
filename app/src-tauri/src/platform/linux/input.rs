@@ -17,6 +17,7 @@ const REMAP_SETTLE: Duration = Duration::from_millis(10);
 pub struct Destination {
     window: u64,
     pid: Option<u32>,
+    class: Option<String>,
 }
 
 impl Destination {
@@ -25,6 +26,7 @@ impl Destination {
             .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty())
+            .or_else(|| self.class.clone())
             .unwrap_or_else(|| "Unknown app".to_owned())
     }
 
@@ -41,6 +43,7 @@ impl Destination {
         Self {
             window: 1,
             pid: Some(pid),
+            class: None,
         }
     }
 }
@@ -84,7 +87,18 @@ pub fn focused_destination() -> Option<Destination> {
     let x = X::open()?;
     let window = focused_window(&x)?;
     let pid = x.cardinal(window, "_NET_WM_PID").map(|pid| pid as u32);
-    Some(Destination { window, pid })
+    let class = x
+        .bytes(window, "WM_CLASS")
+        .and_then(|bytes| window_class(&bytes));
+    Some(Destination { window, pid, class })
+}
+
+fn window_class(bytes: &[u8]) -> Option<String> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .last()
+        .map(|class| String::from_utf8_lossy(class).into_owned())
 }
 
 pub fn modifiers_released() -> bool {
@@ -242,5 +256,12 @@ mod tests {
         assert_eq!(keysym('é'), 0xe9);
         assert_eq!(keysym('\n'), RETURN);
         assert_eq!(keysym('—'), 0x0100_2014);
+    }
+
+    #[test]
+    fn window_class_is_the_second_name() {
+        assert_eq!(window_class(b"xterm\0XTerm\0").as_deref(), Some("XTerm"));
+        assert_eq!(window_class(b"tk\0").as_deref(), Some("tk"));
+        assert_eq!(window_class(b""), None);
     }
 }
