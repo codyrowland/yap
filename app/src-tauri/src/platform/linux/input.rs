@@ -30,6 +30,18 @@ impl Destination {
     pub fn safe_to_insert(&self, current: Option<&Destination>) -> bool {
         Some(self) == current
     }
+
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(pid: u32) -> Self {
+        Self {
+            window: 1,
+            pid: Some(pid),
+        }
+    }
 }
 
 fn top_level(x: &X, mut window: u64) -> u64 {
