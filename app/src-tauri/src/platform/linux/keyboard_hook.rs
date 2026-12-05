@@ -12,8 +12,8 @@ use x11_dl::xinput2::{
     XIEventMask, XIRawEvent, XInput2,
 };
 use x11_dl::xlib::{
-    AnyKey, AnyModifier, ControlMask, Display, GenericEvent, GrabModeAsync, LockMask, Mod1Mask,
-    Mod2Mask, Mod4Mask, ShiftMask, XErrorEvent, XEvent, Xlib,
+    AnyKey, AnyModifier, ControlMask, Display, GenericEvent, GrabModeAsync, KeyPress, KeyRelease,
+    LockMask, Mod1Mask, Mod2Mask, Mod4Mask, ShiftMask, XErrorEvent, XEvent, Xlib,
 };
 use yap_app::talk_keys::{Key, Modifier, Shortcut, Side};
 
@@ -268,6 +268,7 @@ fn connect() -> Result<Connection, String> {
     unsafe {
         let root = (connection.xlib.XDefaultRootWindow)(display);
         (connection.xinput.XISelectEvents)(display, root, &mut mask, 1);
+        (connection.xlib.XkbSetDetectableAutoRepeat)(display, 1, null_mut());
         (connection.xlib.XFlush)(display);
     }
     Ok(connection)
@@ -277,7 +278,13 @@ fn next_key(connection: &Connection) -> Option<(i32, bool)> {
     let mut event = MaybeUninit::<XEvent>::uninit();
     unsafe { (connection.xlib.XNextEvent)(connection.display, event.as_mut_ptr()) };
     let mut event = unsafe { event.assume_init() };
-    if event.get_type() != GenericEvent {
+    let kind = event.get_type();
+    if kind == KeyPress || kind == KeyRelease {
+        let code = unsafe { event.key.keycode } as i32;
+        return Some((code - EVDEV_OFFSET, kind == KeyPress));
+    }
+
+    if kind != GenericEvent {
         return None;
     }
 
@@ -313,6 +320,7 @@ pub fn start() -> Result<KeyboardHook, String> {
         };
         crate::logfile::write("talk keys: listening for XInput2 raw key events");
         let mut grabbed = None;
+        let mut down_keys = [false; 256];
         while enabled.load(Ordering::Acquire) {
             let shortcuts = talk_key_state::shortcuts();
             if shortcuts != grabbed
@@ -323,7 +331,11 @@ pub fn start() -> Result<KeyboardHook, String> {
             }
 
             while unsafe { (connection.xlib.XPending)(connection.display) } > 0 {
-                if let Some((code, down)) = next_key(&connection) {
+                if let Some((code, down)) = next_key(&connection)
+                    && let Some(was_down) = down_keys.get_mut(code as usize)
+                    && *was_down != down
+                {
+                    *was_down = down;
                     talk_key_state::on_key(
                         key_from_evdev(code),
                         down,

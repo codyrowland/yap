@@ -7,6 +7,7 @@ pub mod input;
 pub mod keyboard_hook;
 pub mod speakers;
 pub mod window;
+mod x11;
 
 pub const FILE_MANAGER: &str = "xdg-open";
 
