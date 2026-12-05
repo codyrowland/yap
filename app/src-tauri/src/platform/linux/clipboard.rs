@@ -495,10 +495,9 @@ impl Clipboard {
 
         if !sent {
             PasteResult::Failed
+        } else if !self.transcript_served {
+            PasteResult::Unavailable("the focused app didn't paste with Ctrl+V".to_owned())
         } else {
-            if !self.transcript_served {
-                crate::logfile::write("paste: the focused app never asked for the transcript");
-            }
             PasteResult::Pasted
         }
     }
