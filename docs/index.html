@@ -224,7 +224,7 @@ footer a:hover { color: var(--text); }
           <ul class="platforms" aria-label="Platforms">
             <li><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>Windows</li>
             <li><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>macOS</li>
-            <li class="soon">Linux <span class="tag">Coming soon</span></li>
+            <li class="soon" id="linux-platform">Linux <span class="tag">Coming soon</span></li>
           </ul>
         </div>
       </div>
@@ -449,7 +449,8 @@ footer a:hover { color: var(--text); }
   const DOWNLOADS = [
     { os: 'windows', label: 'Download for Windows', short: 'Windows', suffix: '_x64-setup.exe' },
     { os: 'mac', label: 'Download for Mac', short: 'Mac (Apple Silicon)', suffix: '_aarch64.dmg' },
-    { os: 'mac', label: 'Download for Intel Mac', short: 'Mac (Intel)', suffix: '_x64.dmg' }
+    { os: 'mac', label: 'Download for Intel Mac', short: 'Mac (Intel)', suffix: '_x64.dmg' },
+    { os: 'linux', label: 'Download for Linux', short: 'Linux (X11)', suffix: '_amd64.AppImage', optional: true }
   ];
   const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent;
   const os = /win/i.test(p) ? 'windows' : /mac/i.test(p) ? 'mac' : /linux|x11/i.test(p) && !/android/i.test(navigator.userAgent) ? 'linux' : 'other';
@@ -458,17 +459,25 @@ footer a:hover { color: var(--text); }
   fetch('https://api.github.com/repos/codyrowland/yap/releases?per_page=10')
     .then(r => r.ok ? r.json() : Promise.reject())
     .then(list => {
-      const rel = list.filter(r => !r.draft).find(r => DOWNLOADS.every(d => r.assets.some(a => a.name.endsWith(d.suffix))));
+      const rel = list.filter(r => !r.draft).find(r => DOWNLOADS.filter(d => !d.optional).every(d => r.assets.some(a => a.name.endsWith(d.suffix))));
       if (!rel) return;
-      const found = DOWNLOADS.map(d => ({ ...d, url: rel.assets.find(a => a.name.endsWith(d.suffix)).browser_download_url }));
+      const found = DOWNLOADS.map(d => ({ ...d, asset: rel.assets.find(a => a.name.endsWith(d.suffix)) }))
+        .filter(d => d.asset).map(d => ({ ...d, url: d.asset.browser_download_url }));
       const main = found.find(d => d.os === os);
       const version = rel.tag_name.replace(/^v/, '');
+      const linux = found.some(d => d.os === 'linux');
+      if (linux) {
+        const item = document.getElementById('linux-platform');
+        item.classList.remove('soon');
+        item.replaceChildren(item.previousElementSibling.firstElementChild.cloneNode(true), 'Linux');
+      }
       if (main) {
         document.getElementById('primary').href = main.url;
         document.getElementById('primary-label').textContent = main.label;
       }
-      document.getElementById('note').textContent = os === 'linux' ? LINUX + ' Version ' + version + '.'
-        : 'Version ' + version + '. Free, no account needed.' + (os === 'mac' ? ' Apple menu › About This Mac: "Apple M…" means Apple Silicon.' : '');
+      document.getElementById('note').textContent = os === 'linux' && !linux ? LINUX + ' Version ' + version + '.'
+        : 'Version ' + version + '. Free, no account needed.' + (os === 'mac' ? ' Apple menu › About This Mac: "Apple M…" means Apple Silicon.' : '')
+        + (os === 'linux' ? ' Needs an X11 session; Wayland is coming soon.' : '');
       const other = document.getElementById('other');
       other.append(main ? 'Also for ' : 'Download for ');
       found.filter(d => d !== main).forEach((d, i) => {
