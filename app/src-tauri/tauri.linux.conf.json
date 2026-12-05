@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "targets": ["appimage"],
+    "linux": {
+      "appimage": {
+        "files": {
+          "/usr/lib/libsherpa-onnx-c-api.so": "target/release/libsherpa-onnx-c-api.so",
+          "/usr/lib/libonnxruntime.so": "target/release/libonnxruntime.so"
+        }
+      }
+    }
+  }
+}
