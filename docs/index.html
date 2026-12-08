@@ -477,7 +477,7 @@ footer a:hover { color: var(--text); }
       }
       document.getElementById('note').textContent = os === 'linux' && !linux ? LINUX + ' Version ' + version + '.'
         : 'Version ' + version + '. Free, no account needed.' + (os === 'mac' ? ' Apple menu › About This Mac: "Apple M…" means Apple Silicon.' : '')
-        + (os === 'linux' ? ' Needs an X11 session; Wayland is coming soon.' : '');
+        + (os === 'linux' ? ' Works on X11, and on Wayland with GNOME 48 or later.' : '');
       const other = document.getElementById('other');
       other.append(main ? 'Also for ' : 'Download for ');
       found.filter(d => d !== main).forEach((d, i) => {
