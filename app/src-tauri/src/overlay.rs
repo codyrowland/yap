@@ -362,12 +362,22 @@ pub async fn overlay_undo(
         return Err("Nothing to undo".to_owned());
     };
     let recent = last.at.elapsed() <= DONE_VISIBLE + Duration::from_secs(2);
+    if !recent {
+        crate::logfile::write(&format!("undo {}: too long after inserting", last.id));
+    }
     let handle = app.clone();
     let undone = recent
         && tauri::async_runtime::spawn_blocking(move || match last.destination {
             Some(Target::Yap) => crate::own_window::undo(&handle, last.id).is_ok(),
             Some(Target::App(destination)) => {
-                platform::still_focused(&destination) && platform::undo()
+                if !platform::still_focused(&destination) {
+                    crate::logfile::write(&format!(
+                        "undo {}: the original field lost focus",
+                        last.id
+                    ));
+                    return false;
+                }
+                platform::undo()
             }
             None => false,
         })

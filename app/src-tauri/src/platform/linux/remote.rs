@@ -290,8 +290,16 @@ pub fn approve() -> Result<(), String> {
     Remote::open(APPROVAL_TIMEOUT).map(drop)
 }
 
+fn approval_wait() -> Duration {
+    if token_path().is_some_and(|path| path.exists()) {
+        SESSION_TIMEOUT
+    } else {
+        APPROVAL_TIMEOUT
+    }
+}
+
 pub fn paste(text: &str) -> PasteResult {
-    let remote = match Remote::open(SESSION_TIMEOUT) {
+    let remote = match Remote::open(approval_wait()) {
         Ok(remote) => remote,
         Err(why) => {
             crate::logfile::write(&format!("paste: {why}"));
@@ -334,9 +342,10 @@ pub fn paste(text: &str) -> PasteResult {
 }
 
 pub fn undo() -> bool {
-    match Remote::open(SESSION_TIMEOUT) {
+    match Remote::open(approval_wait()) {
         Ok(remote) => {
             remote.chord(KEY_Z);
+            remote.wait(PASTE_SETTLE, |_| false);
             true
         }
         Err(why) => {

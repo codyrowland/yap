@@ -77,6 +77,30 @@ fn describe(bus: &Connection, sender: &str, path: &str) -> Focus {
     }
 }
 
+fn parent(pid: u32) -> Option<u32> {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn started_by_yap(mut pid: u32) -> bool {
+    let yap = std::process::id();
+    for _ in 0..8 {
+        if pid == yap {
+            return true;
+        }
+        match parent(pid) {
+            Some(next) if next > 1 => pid = next,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn listen(focus: Shared) -> Result<(), String> {
     let bus = accessibility_bus()?;
     bus.with_proxy(
@@ -102,6 +126,10 @@ fn listen(focus: Shared) -> Result<(), String> {
             };
             if kind == "focused" && gained == 1 {
                 let current = describe(bus, &sender, &path);
+                if current.pid.is_some_and(started_by_yap) {
+                    return true;
+                }
+
                 if let Ok(mut focus) = focus.lock() {
                     *focus = Some(current);
                 }
