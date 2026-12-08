@@ -70,7 +70,17 @@ fn focused_window(x: &X) -> Option<u64> {
 }
 
 pub fn accessibility_ready() -> bool {
-    true
+    if !super::wayland() {
+        return true;
+    }
+
+    match super::remote::approve() {
+        Ok(()) => true,
+        Err(why) => {
+            crate::logfile::write(&format!("remote desktop approval: {why}"));
+            false
+        }
+    }
 }
 
 pub fn foreground_window() -> isize {
@@ -84,6 +94,14 @@ pub fn app_in_front() -> bool {
 }
 
 pub fn focused_destination() -> Option<Destination> {
+    if super::wayland() {
+        return Some(Destination {
+            window: 0,
+            pid: super::field_watch::focused_pid(),
+            class: None,
+        });
+    }
+
     let x = X::open()?;
     let window = focused_window(&x)?;
     let pid = x.cardinal(window, "_NET_WM_PID").map(|pid| pid as u32);
@@ -239,6 +257,13 @@ impl Drop for Keyboard {
 }
 
 pub fn type_text(text: &str) -> bool {
+    if super::wayland() {
+        return matches!(
+            super::remote::paste(text),
+            crate::platform::PasteResult::Pasted
+        );
+    }
+
     let Some(keyboard) = Keyboard::open() else {
         return false;
     };

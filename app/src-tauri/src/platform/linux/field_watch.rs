@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use dbus::blocking::Connection;
@@ -21,6 +21,12 @@ struct Focus {
 }
 
 type Shared = Arc<Mutex<Option<Focus>>>;
+
+static LATEST: OnceLock<Shared> = OnceLock::new();
+
+pub(super) fn focused_pid() -> Option<u32> {
+    LATEST.get()?.lock().ok()?.as_ref()?.pid
+}
 
 pub struct FieldWatch {
     focus: Shared,
@@ -138,6 +144,7 @@ fn check_field(
 impl FieldWatch {
     pub fn start() -> Self {
         let focus: Shared = Arc::new(Mutex::new(None));
+        let _ = LATEST.set(Arc::clone(&focus));
         let listener = Arc::clone(&focus);
         std::thread::spawn(move || {
             if let Err(why) = listen(listener) {

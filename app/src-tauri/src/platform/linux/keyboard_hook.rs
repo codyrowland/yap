@@ -332,6 +332,14 @@ fn next_key(connection: &Connection) -> Option<(i32, bool, bool)> {
 pub fn start() -> Result<KeyboardHook, String> {
     let running = Arc::new(AtomicBool::new(true));
     let enabled = Arc::clone(&running);
+    if super::wayland() {
+        let thread = std::thread::spawn(move || super::shortcuts::run(enabled));
+        return Ok(KeyboardHook {
+            running,
+            thread: Some(thread),
+        });
+    }
+
     let thread = std::thread::spawn(move || {
         let connection = match connect() {
             Ok(connection) => connection,

@@ -531,6 +531,10 @@ fn commands() -> &'static Sender<Command> {
 }
 
 pub fn paste(text: &str) -> PasteResult {
+    if super::wayland() {
+        return super::remote::paste(text);
+    }
+
     let (reply, result) = mpsc::channel();
     if commands()
         .send(Command::Paste(text.to_owned(), reply))
@@ -545,6 +549,10 @@ pub fn paste(text: &str) -> PasteResult {
 }
 
 pub fn undo() -> bool {
+    if super::wayland() {
+        return super::remote::undo();
+    }
+
     let (Some(x), Ok(xtest)) = (X::open(), XTest::open()) else {
         return false;
     };

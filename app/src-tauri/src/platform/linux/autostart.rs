@@ -13,7 +13,7 @@ fn entry_path() -> Result<PathBuf, String> {
     Ok(config.join("autostart").join(FILE_NAME))
 }
 
-fn quote(path: &str) -> String {
+pub(super) fn quote(path: &str) -> String {
     let escaped = path
         .replace('\\', "\\\\\\\\")
         .replace('"', "\\\\\"")
@@ -30,7 +30,7 @@ fn entry(executable: &str) -> String {
     )
 }
 
-fn executable() -> Result<String, String> {
+pub(super) fn executable() -> Result<String, String> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty()) {
         return Ok(appimage.to_string_lossy().into_owned());
     }

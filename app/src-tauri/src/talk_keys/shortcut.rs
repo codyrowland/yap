@@ -59,6 +59,17 @@ impl Shortcut {
         self.key
     }
 
+    pub fn modifier_keys(&self) -> Vec<Key> {
+        Modifier::ALL
+            .into_iter()
+            .filter_map(|modifier| match self.modifiers[modifier.index()] {
+                Need::None => None,
+                Need::Either => Some(Key::Modifier(modifier, Side::Left)),
+                Need::Right => Some(Key::Modifier(modifier, Side::Right)),
+            })
+            .collect()
+    }
+
     pub fn uses(&self, modifiers: &[Modifier], key: Key) -> bool {
         self.key == key
             && modifiers

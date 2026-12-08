@@ -5,11 +5,28 @@ pub mod field_watch;
 pub use super::unix::helper_process;
 pub mod input;
 pub mod keyboard_hook;
+mod launcher;
+mod portal;
+mod remote;
+mod shortcuts;
 pub mod speakers;
 pub mod window;
 mod x11;
 
 pub const FILE_MANAGER: &str = "xdg-open";
+
+fn wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
+}
+
+pub fn use_xwayland() {
+    if wayland()
+        && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
+        && std::env::var_os("GDK_BACKEND").is_none()
+    {
+        unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+    }
+}
 
 static SYNTHETIC_KEYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

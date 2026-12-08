@@ -101,6 +101,8 @@ fn watch_for_sleep() {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    platform::use_xwayland();
     tauri::Builder::default()
         // tao registers raw keyboard/mouse input on our windows by default.
         // With that registration Windows stops calling our own low-level

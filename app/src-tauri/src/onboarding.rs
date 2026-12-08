@@ -33,7 +33,7 @@ pub struct PermissionStatus {
 }
 
 #[tauri::command]
-pub fn onboarding_permissions(index: usize, app: AppHandle) -> PermissionStatus {
+pub async fn onboarding_permissions(index: usize, app: AppHandle) -> PermissionStatus {
     let microphone = app.state::<audio::MicrophoneState>().start(index).map(drop);
     PermissionStatus {
         microphone: microphone.is_ok(),

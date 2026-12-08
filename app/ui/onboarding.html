@@ -127,9 +127,12 @@
     let permissions = null;
     const mac = /Mac/.test(navigator.userAgent);
     document.querySelectorAll('.credential-store').forEach(store => { store.textContent = Credentials.store; });
-    const accessMissing = mac ? 'Turn on Yap in System Settings › Privacy & Security › Accessibility, then check again.' : 'Windows UI Automation could not start.';
+    const linux = /Linux/.test(navigator.userAgent);
+    const accessMissing = mac ? 'Turn on Yap in System Settings › Privacy & Security › Accessibility, then check again.'
+      : linux ? 'Allow Yap in the desktop’s Remote Desktop prompt, with remote interaction and clipboard access on, then check again.'
+      : 'Windows UI Automation could not start.';
     if (mac) document.getElementById('access-hint').textContent = 'To hear your talk keys and type into other apps.';
-    if (/Linux/.test(navigator.userAgent)) document.getElementById('access-hint').textContent = 'Linux doesn’t need a separate grant, but Yap needs an X11 session; Wayland isn’t supported yet.';
+    if (linux) document.getElementById('access-hint').textContent = 'On X11 there’s nothing to grant. On Wayland, your desktop asks once to let Yap use its talk keys and paste into other apps.';
     let models = [];
     let selectedModel = 'parakeet-tdt-0.6b-v3';
     let saved = null;

@@ -23,6 +23,8 @@ pub use imp::field_watch::FieldWatch;
 pub use imp::helper_process::HelperProcess;
 pub use imp::input::Destination;
 pub use imp::keyboard_hook;
+#[cfg(target_os = "linux")]
+pub use imp::use_xwayland;
 
 pub const BACKGROUND_ARG: &str = "--background";
 
