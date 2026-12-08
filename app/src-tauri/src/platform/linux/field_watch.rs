@@ -11,6 +11,7 @@ const CALL_TIMEOUT: Duration = Duration::from_millis(500);
 const ROLE_PASSWORD_TEXT: u32 = 40;
 const ROLE_TERMINAL: u32 = 60;
 const STATE_EDITABLE: u32 = 7;
+const WINDOW_ROLES: [u32; 5] = [2, 16, 19, 23, 69];
 
 #[derive(Clone, Debug, PartialEq)]
 struct Focus {
@@ -22,10 +23,27 @@ struct Focus {
 
 type Shared = Arc<Mutex<Option<Focus>>>;
 
-static LATEST: OnceLock<Shared> = OnceLock::new();
+#[derive(Clone)]
+pub(super) struct ActiveWindow {
+    pub(super) pid: Option<u32>,
+    pub(super) frame: String,
+}
 
-pub(super) fn focused_pid() -> Option<u32> {
-    LATEST.get()?.lock().ok()?.as_ref()?.pid
+static LATEST: OnceLock<Shared> = OnceLock::new();
+static ACTIVE: Mutex<Option<ActiveWindow>> = Mutex::new(None);
+
+pub(super) fn active_window() -> Option<ActiveWindow> {
+    ACTIVE.lock().ok()?.clone()
+}
+
+pub(super) fn terminal_focused() -> bool {
+    let Some(active) = active_window() else {
+        return false;
+    };
+    LATEST
+        .get()
+        .and_then(|latest| latest.lock().ok()?.clone())
+        .is_some_and(|focus| focus.pid == active.pid && focus.role == ROLE_TERMINAL)
 }
 
 pub struct FieldWatch {
@@ -77,30 +95,6 @@ fn describe(bus: &Connection, sender: &str, path: &str) -> Focus {
     }
 }
 
-fn parent(pid: u32) -> Option<u32> {
-    std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("PPid:"))?
-        .trim()
-        .parse()
-        .ok()
-}
-
-fn started_by_yap(mut pid: u32) -> bool {
-    let yap = std::process::id();
-    for _ in 0..8 {
-        if pid == yap {
-            return true;
-        }
-        match parent(pid) {
-            Some(next) if next > 1 => pid = next,
-            _ => return false,
-        }
-    }
-    false
-}
-
 fn listen(focus: Shared) -> Result<(), String> {
     let bus = accessibility_bus()?;
     bus.with_proxy(
@@ -112,6 +106,17 @@ fn listen(focus: Shared) -> Result<(), String> {
         "org.a11y.atspi.Registry",
         "RegisterEvent",
         ("object:state-changed:focused",),
+    )
+    .map_err(|error| error.to_string())?;
+    bus.with_proxy(
+        "org.a11y.atspi.Registry",
+        "/org/a11y/atspi/registry",
+        CALL_TIMEOUT,
+    )
+    .method_call::<(), _, _, _>(
+        "org.a11y.atspi.Registry",
+        "RegisterEvent",
+        ("object:state-changed:active",),
     )
     .map_err(|error| error.to_string())?;
     bus.add_match(
@@ -126,12 +131,18 @@ fn listen(focus: Shared) -> Result<(), String> {
             };
             if kind == "focused" && gained == 1 {
                 let current = describe(bus, &sender, &path);
-                if current.pid.is_some_and(started_by_yap) {
-                    return true;
-                }
-
                 if let Ok(mut focus) = focus.lock() {
                     *focus = Some(current);
+                }
+            } else if kind == "active" && gained == 1 {
+                let window = describe(bus, &sender, &path);
+                if WINDOW_ROLES.contains(&window.role)
+                    && let Ok(mut active) = ACTIVE.lock()
+                {
+                    *active = Some(ActiveWindow {
+                        pid: window.pid,
+                        frame: format!("{sender}{path}"),
+                    });
                 }
             }
             true

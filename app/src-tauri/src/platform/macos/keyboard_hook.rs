@@ -10,7 +10,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions,
     CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
-use yap_app::talk_keys::{Key, Modifier, Side};
+use yap_app::talk_keys::{Key, Modifier, Shortcut, Side};
 
 use super::SYNTHETIC_MARKER;
 use crate::talk_key_state;
@@ -21,6 +21,10 @@ pub const RESERVED_SHORTCUTS: &[(&[Modifier], Key)] =
     &[(&[Modifier::Ctrl, Modifier::Meta], Key::Letter('Q'))];
 
 pub const RESERVED_MESSAGE: &str = "macOS reserves this shortcut";
+
+pub fn supported(_: &Shortcut) -> Result<(), String> {
+    Ok(())
+}
 
 const CAPS_LOCK: u16 = 0x39;
 

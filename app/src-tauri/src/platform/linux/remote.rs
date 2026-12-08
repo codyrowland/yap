@@ -20,6 +20,7 @@ const PERSIST_UNTIL_REVOKED: u32 = 2;
 const SHIFT_L: i32 = 0xffe1;
 const CONTROL_L: i32 = 0xffe3;
 const KEY_V: i32 = 0x76;
+const KEY_SHIFTED_V: i32 = 0x56;
 const KEY_Z: i32 = 0x7a;
 const TEXT_TYPES: [&str; 5] = [
     "text/plain;charset=utf-8",
@@ -36,6 +37,8 @@ const PASTE_TIMEOUT: Duration = Duration::from_secs(1);
 const PASTE_SETTLE: Duration = Duration::from_millis(100);
 const RESTORE_SETTLE: Duration = Duration::from_millis(300);
 const STEP: Duration = Duration::from_millis(20);
+const PROMPT_SHOWN: Duration = Duration::from_secs(1);
+const PROMPT_CLOSING: Duration = Duration::from_millis(700);
 
 type Contents = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
@@ -134,6 +137,7 @@ impl Remote {
             transfers: Arc::new(Mutex::new(Vec::new())),
         };
         remote.watch_clipboard()?;
+        let asked = Instant::now();
         let (code, results) = remote.portal.request(
             REMOTE_DESKTOP,
             "Start",
@@ -154,6 +158,10 @@ impl Remote {
                 .and_then(|()| std::fs::write(path, token));
         }
         remote.clipboard = flag(&results, "clipboard_enabled");
+        if asked.elapsed() > PROMPT_SHOWN {
+            remote.wait(PROMPT_CLOSING, |_| false);
+        }
+
         Ok(remote)
     }
 
@@ -218,14 +226,18 @@ impl Remote {
         );
     }
 
-    fn chord(&self, keysym: i32) {
+    fn chord(&self, modifiers: &[i32], keysym: i32) {
         self.key(SHIFT_L, true);
         self.key(SHIFT_L, false);
         self.wait(WARM_UP, |_| false);
-        self.key(CONTROL_L, true);
+        for modifier in modifiers {
+            self.key(*modifier, true);
+        }
         self.key(keysym, true);
         self.key(keysym, false);
-        self.key(CONTROL_L, false);
+        for modifier in modifiers.iter().rev() {
+            self.key(*modifier, false);
+        }
     }
 
     fn original(&self) -> Vec<(String, Vec<u8>)> {
@@ -323,8 +335,14 @@ pub fn paste(text: &str) -> PasteResult {
             .collect(),
     );
     remote.wait(STEP, |_| false);
+    let (modifiers, key): (&[i32], i32) = if super::field_watch::terminal_focused() {
+        crate::logfile::write("paste: the focused field is a terminal; using Ctrl+Shift+V");
+        (&[CONTROL_L, SHIFT_L], KEY_SHIFTED_V)
+    } else {
+        (&[CONTROL_L], KEY_V)
+    };
     let sent = Instant::now();
-    remote.chord(KEY_V);
+    remote.chord(modifiers, key);
     remote.wait(PASTE_TIMEOUT, |remote| remote.read_since(sent));
     let pasted = remote.read_since(sent);
     remote.wait(PASTE_SETTLE, |_| false);
@@ -336,7 +354,7 @@ pub fn paste(text: &str) -> PasteResult {
     if pasted {
         PasteResult::Pasted
     } else {
-        crate::logfile::write("paste: the focused app didn't paste with Ctrl+V");
+        crate::logfile::write("paste: the focused app didn't read the clipboard");
         PasteResult::Failed
     }
 }
@@ -344,7 +362,7 @@ pub fn paste(text: &str) -> PasteResult {
 pub fn undo() -> bool {
     match Remote::open(approval_wait()) {
         Ok(remote) => {
-            remote.chord(KEY_Z);
+            remote.chord(&[CONTROL_L], KEY_Z);
             remote.wait(PASTE_SETTLE, |_| false);
             true
         }

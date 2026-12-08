@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use dbus::Path;
 use dbus::arg::PropMap;
+use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::message::MatchRule;
 use yap_app::talk_keys::{Key, Modifier, Shortcut};
 
@@ -68,7 +69,7 @@ fn keysym_name(key: Key) -> Option<String> {
     Some(name.to_owned())
 }
 
-fn trigger(shortcut: &Shortcut) -> Option<String> {
+pub(super) fn trigger(shortcut: &Shortcut) -> Option<String> {
     let mut parts = shortcut
         .modifier_keys()
         .into_iter()
@@ -198,6 +199,14 @@ fn serve(enabled: &AtomicBool) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+pub(super) fn available() -> Result<(), String> {
+    Portal::connect()?
+        .proxy()
+        .get::<u32>(INTERFACE, "version")
+        .map(drop)
+        .map_err(|_| "the desktop doesn't offer global shortcuts".to_owned())
 }
 
 pub fn run(enabled: Arc<AtomicBool>) {

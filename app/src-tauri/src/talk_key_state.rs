@@ -106,7 +106,7 @@ pub fn cancel_capture() -> Result<(), String> {
 }
 
 pub fn complete_capture(kind: &str, shortcut: &str) -> Result<(), String> {
-    parse(shortcut)?;
+    keyboard_hook::supported(&parse(shortcut)?)?;
     let which = TalkKey::from_name(kind).ok_or("Unknown talk key")?;
     state()?.complete_capture(which)
 }
@@ -120,6 +120,12 @@ pub fn update_shortcut(
     let mut state = state()?;
     if state.busy() {
         return Err("Cannot change shortcut while dictating or capturing".to_owned());
+    }
+
+    for (wanted, current) in [hold, toggle].into_iter().zip(state.shortcuts()) {
+        if wanted != current {
+            keyboard_hook::supported(&wanted)?;
+        }
     }
 
     persist()?;

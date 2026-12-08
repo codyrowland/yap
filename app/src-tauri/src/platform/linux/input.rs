@@ -18,6 +18,7 @@ pub struct Destination {
     window: u64,
     pid: Option<u32>,
     class: Option<String>,
+    frame: Option<String>,
 }
 
 impl Destination {
@@ -44,6 +45,7 @@ impl Destination {
             window: 1,
             pid: Some(pid),
             class: None,
+            frame: None,
         }
     }
 }
@@ -74,10 +76,10 @@ pub fn accessibility_ready() -> bool {
         return true;
     }
 
-    match super::remote::approve() {
+    match super::shortcuts::available().and_then(|()| super::remote::approve()) {
         Ok(()) => true,
         Err(why) => {
-            crate::logfile::write(&format!("remote desktop approval: {why}"));
+            crate::logfile::write(&format!("Wayland permissions: {why}"));
             false
         }
     }
@@ -95,10 +97,12 @@ pub fn app_in_front() -> bool {
 
 pub fn focused_destination() -> Option<Destination> {
     if super::wayland() {
+        let active = super::field_watch::active_window();
         return Some(Destination {
             window: 0,
-            pid: super::field_watch::focused_pid(),
+            pid: active.as_ref().and_then(|active| active.pid),
             class: None,
+            frame: active.map(|active| active.frame),
         });
     }
 
@@ -108,7 +112,12 @@ pub fn focused_destination() -> Option<Destination> {
     let class = x
         .bytes(window, "WM_CLASS")
         .and_then(|bytes| window_class(&bytes));
-    Some(Destination { window, pid, class })
+    Some(Destination {
+        window,
+        pid,
+        class,
+        frame: None,
+    })
 }
 
 fn window_class(bytes: &[u8]) -> Option<String> {

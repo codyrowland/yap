@@ -10,7 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
     WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
-use yap_app::talk_keys::{Key, Modifier, Side};
+use yap_app::talk_keys::{Key, Modifier, Shortcut, Side};
 
 use crate::talk_key_state::{self, Event};
 
@@ -22,6 +22,10 @@ pub const RESERVED_SHORTCUTS: &[(&[Modifier], Key)] = &[
 ];
 
 pub const RESERVED_MESSAGE: &str = "Windows reserves this shortcut";
+
+pub fn supported(_: &Shortcut) -> Result<(), String> {
+    Ok(())
+}
 
 const CONTROL: u32 = 0x11;
 const SHIFT: u32 = 0x10;

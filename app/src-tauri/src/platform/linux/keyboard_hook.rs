@@ -24,6 +24,17 @@ pub const RESERVED_SHORTCUTS: &[(&[Modifier], Key)] = &[];
 
 pub const RESERVED_MESSAGE: &str = "Linux reserves this shortcut";
 
+pub fn supported(shortcut: &Shortcut) -> Result<(), String> {
+    if super::wayland() && super::shortcuts::trigger(shortcut).is_none() {
+        return Err(
+            "On Wayland your desktop can't use this as a talk key. Add Ctrl, Alt, Shift or Super to a letter, number, F-key or Space."
+                .to_owned(),
+        );
+    }
+
+    Ok(())
+}
+
 const EVDEV_OFFSET: i32 = 8;
 const POLL: Duration = Duration::from_millis(10);
 const LOCK_MASKS: [u32; 4] = [0, LockMask, Mod2Mask, LockMask | Mod2Mask];

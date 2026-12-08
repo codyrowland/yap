@@ -35,10 +35,13 @@ pub struct PermissionStatus {
 #[tauri::command]
 pub async fn onboarding_permissions(index: usize, app: AppHandle) -> PermissionStatus {
     let microphone = app.state::<audio::MicrophoneState>().start(index).map(drop);
+    let accessibility = tauri::async_runtime::spawn_blocking(platform::accessibility_ready)
+        .await
+        .unwrap_or(false);
     PermissionStatus {
         microphone: microphone.is_ok(),
         microphone_error: microphone.err(),
-        accessibility: platform::accessibility_ready(),
+        accessibility,
     }
 }
 
