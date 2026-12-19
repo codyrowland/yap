@@ -183,7 +183,7 @@ pub fn download(
             )
         });
         let _ = fs::remove_file(&partial);
-        result?;
+        result.map_err(|error| error.to_string())?;
         done = RUNTIME_BYTES;
     }
 
@@ -201,6 +201,7 @@ pub fn download(
             cancelled,
             &mut |bytes| progress(done + bytes),
         )
+        .map_err(|error| error.to_string())
         .and_then(|()| {
             fs::rename(&partial, model_path(model, models_dir)).map_err(|error| error.to_string())
         });

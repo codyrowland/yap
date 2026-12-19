@@ -6,11 +6,12 @@ use reqwest::Url;
 use reqwest::blocking::{Client, multipart};
 
 use super::{SpeechProvider, Transcript};
-use crate::credential_store::{self, CredentialStore};
+use crate::credentials::{self, CredentialLookup};
+use crate::{Result, SpeechError};
 
 const MAX_RESPONSE_BYTES: u64 = 1_048_576;
 
-pub struct OpenAiCompatible {
+pub(super) struct OpenAiCompatible {
     client: Client,
     endpoint: Url,
     model_id: String,
@@ -23,45 +24,50 @@ pub struct OpenAiCompatible {
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 impl OpenAiCompatible {
-    pub fn new(
+    pub(super) fn new(
         model_id: String,
         endpoint: &str,
         api_key_env: Option<&str>,
         language: Option<&str>,
-        credentials: &dyn CredentialStore,
-    ) -> Result<Self, String> {
+        credentials: &dyn CredentialLookup,
+    ) -> Result<Self> {
         let api_key = credentials
-            .read(&credential_store::remote_target(endpoint)?)?
+            .lookup(&credentials::remote_key(endpoint)?)?
             .or_else(|| api_key_env.and_then(|name| std::env::var(name).ok()))
             .filter(|value| !value.trim().is_empty());
         if api_key.is_none()
             && let Some(name) = api_key_env
         {
-            return Err(format!(
+            return Err(SpeechError::InvalidCredentials(format!(
                 "Save an API key or set the {name} environment variable"
-            ));
+            )));
         }
 
         Self::with_key(model_id, endpoint, api_key, language)
     }
 
-    pub fn cloud(
+    pub(super) fn cloud(
         model_id: String,
         provider: &str,
         base_url: &str,
         language: Option<&str>,
-        credentials: &dyn CredentialStore,
-    ) -> Result<Self, String> {
+        credentials: &dyn CredentialLookup,
+    ) -> Result<Self> {
         let details = super::cloud::provider(provider)
             .filter(|details| details.supported)
-            .ok_or("This cloud provider is not supported yet")?;
+            .ok_or_else(|| {
+                SpeechError::ModelUnavailable("This cloud provider is not supported yet".to_owned())
+            })?;
         let endpoint = super::cloud::endpoint(provider, &model_id, base_url)?;
         let api_key = credentials
-            .read(&credential_store::cloud_target(provider, base_url)?)?
+            .lookup(&credentials::cloud_key(provider, base_url)?)?
             .filter(|value| !value.trim().is_empty());
         // A custom server may not need a key; hosted providers always do.
         if api_key.is_none() && provider != "custom" {
-            return Err(format!("Save a {} API key before dictating", details.label));
+            return Err(SpeechError::InvalidCredentials(format!(
+                "Save a {} API key before dictating",
+                details.label
+            )));
         }
 
         Self::with_key(model_id, &endpoint, api_key, language)
@@ -72,24 +78,23 @@ impl OpenAiCompatible {
         endpoint: &str,
         api_key: Option<String>,
         language: Option<&str>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self> {
         if model_id.trim().is_empty() {
-            return Err("Select a transcription model".to_owned());
+            return Err(SpeechError::InvalidConfig(
+                "Select a transcription model".to_owned(),
+            ));
         }
 
-        let endpoint = Url::parse(endpoint).map_err(|_| "Invalid transcription URL".to_owned())?;
-        if !matches!(endpoint.scheme(), "http" | "https")
-            || endpoint.host().is_none()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-        {
-            return Err("Invalid transcription URL".to_owned());
-        }
+        let normalized = credentials::normalize_http_url(endpoint)?;
+        let endpoint = Url::parse(&normalized)
+            .map_err(|_| SpeechError::InvalidConfig("Invalid transcription URL".to_owned()))?;
 
         let client = Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .map_err(|_| "Could not initialize transcription HTTP client".to_owned())?;
+            .map_err(|_| {
+                SpeechError::Network("Could not initialize transcription HTTP client".to_owned())
+            })?;
         Ok(Self {
             client,
             endpoint,
@@ -100,13 +105,13 @@ impl OpenAiCompatible {
     }
 }
 
-fn wav(samples: &[f32]) -> Result<Vec<u8>, String> {
+fn wav(samples: &[f32]) -> Result<Vec<u8>> {
     let data_bytes = samples
         .len()
         .checked_mul(2)
         .and_then(|len| u32::try_from(len).ok())
         .filter(|len| *len <= u32::MAX - 36)
-        .ok_or("Audio is too long")?;
+        .ok_or_else(|| SpeechError::InvalidAudio("Audio is too long".to_owned()))?;
     let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
     bytes.extend_from_slice(b"RIFF");
     bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
@@ -134,15 +139,11 @@ fn wav(samples: &[f32]) -> Result<Vec<u8>, String> {
 
 impl OpenAiCompatible {
     /// Uploads audio and returns the parsed JSON body.
-    fn post(
-        &self,
-        samples_16k_mono: &[f32],
-        cancelled: &AtomicBool,
-    ) -> Result<serde_json::Value, String> {
+    fn post(&self, samples_16k_mono: &[f32], cancelled: &AtomicBool) -> Result<serde_json::Value> {
         let audio = multipart::Part::bytes(wav(samples_16k_mono)?)
             .file_name("audio.wav")
             .mime_str("audio/wav")
-            .map_err(|_| "Could not prepare audio upload".to_owned())?;
+            .map_err(|_| SpeechError::InvalidAudio("Could not prepare audio upload".to_owned()))?;
         let mut form = multipart::Form::new()
             .text("model", self.model_id.clone())
             .part("file", audio);
@@ -155,29 +156,29 @@ impl OpenAiCompatible {
         }
 
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
 
-        let response = request
-            .send()
-            .map_err(|_| "Transcription server request failed or timed out".to_owned())?;
+        let response = request.send().map_err(|_| {
+            SpeechError::Network("Transcription server request failed or timed out".to_owned())
+        })?;
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
 
         match response.status().as_u16() {
             200..=299 => {}
             401 | 403 => {
-                return Err(format!(
+                return Err(SpeechError::InvalidCredentials(format!(
                     "Transcription server rejected the credentials ({})",
                     response.status()
-                ));
+                )));
             }
             _ => {
-                return Err(format!(
+                return Err(SpeechError::Network(format!(
                     "Transcription server returned {}",
                     response.status()
-                ));
+                )));
             }
         }
 
@@ -185,27 +186,34 @@ impl OpenAiCompatible {
         response
             .take(MAX_RESPONSE_BYTES + 1)
             .read_to_end(&mut body)
-            .map_err(|_| "Could not read transcription response".to_owned())?;
+            .map_err(|_| {
+                SpeechError::Network("Could not read transcription response".to_owned())
+            })?;
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
 
         if body.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err("Transcription response is too large".to_owned());
+            return Err(SpeechError::Network(
+                "Transcription response is too large".to_owned(),
+            ));
         }
 
-        serde_json::from_slice(&body).map_err(|_| "Invalid transcription response".to_owned())
+        serde_json::from_slice(&body)
+            .map_err(|_| SpeechError::Network("Invalid transcription response".to_owned()))
     }
 
     /// Sends one second of silence to confirm the URL, credentials and model
     /// work. Returns the round-trip time. An empty transcript is fine here.
-    pub fn check(&self) -> Result<Duration, String> {
+    pub(super) fn check(&self) -> Result<Duration> {
         let started = std::time::Instant::now();
         let body = self.post(&[0.0; 16_000], &AtomicBool::new(false))?;
         if body.get("text").is_some_and(serde_json::Value::is_string) {
             Ok(started.elapsed())
         } else {
-            Err("Invalid transcription response".to_owned())
+            Err(SpeechError::Network(
+                "Invalid transcription response".to_owned(),
+            ))
         }
     }
 }
@@ -215,13 +223,13 @@ impl SpeechProvider for OpenAiCompatible {
         &mut self,
         samples_16k_mono: &[f32],
         cancelled: &AtomicBool,
-    ) -> Result<Transcript, String> {
+    ) -> Result<Transcript> {
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
 
         if samples_16k_mono.len() < 1_600 {
-            return Err("No meaningful audio".to_owned());
+            return Err(SpeechError::InvalidAudio("No meaningful audio".to_owned()));
         }
 
         let text = self
@@ -229,7 +237,7 @@ impl SpeechProvider for OpenAiCompatible {
             .get("text")
             .and_then(|text| text.as_str().map(str::to_owned))
             .filter(|text| !text.trim().is_empty())
-            .ok_or("Invalid transcription response")?;
+            .ok_or_else(|| SpeechError::Network("Invalid transcription response".to_owned()))?;
         Ok(Transcript {
             text,
             model_id: self.model_id.clone(),
@@ -246,21 +254,13 @@ mod tests {
 
     struct NoCredentials;
 
-    impl CredentialStore for NoCredentials {
-        fn read(&self, _: &str) -> Result<Option<String>, String> {
+    impl CredentialLookup for NoCredentials {
+        fn lookup(&self, _: &crate::CredentialKey) -> Result<Option<String>> {
             Ok(None)
-        }
-
-        fn write(&self, _: &str, _: &str) -> Result<(), String> {
-            Err("Read-only".to_owned())
-        }
-
-        fn delete(&self, _: &str) -> Result<(), String> {
-            Err("Read-only".to_owned())
         }
     }
 
-    fn with_endpoint(endpoint: &str, language: Option<&str>) -> Result<OpenAiCompatible, String> {
+    fn with_endpoint(endpoint: &str, language: Option<&str>) -> Result<OpenAiCompatible> {
         OpenAiCompatible::new("whisper-1".into(), endpoint, None, language, &NoCredentials)
     }
 
@@ -276,20 +276,20 @@ mod tests {
 
     #[test]
     fn rejects_invalid_endpoints_and_missing_model() {
-        assert!(
+        assert!(matches!(
             OpenAiCompatible::new(
                 "model".into(),
                 "file:///tmp/audio",
                 None,
                 None,
                 &NoCredentials
-            )
-            .is_err()
-        );
-        assert!(
-            OpenAiCompatible::new("".into(), "https://example.com", None, None, &NoCredentials)
-                .is_err()
-        );
+            ),
+            Err(SpeechError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            OpenAiCompatible::new("".into(), "https://example.com", None, None, &NoCredentials),
+            Err(SpeechError::InvalidConfig(_))
+        ));
     }
 
     fn server_response(
@@ -398,14 +398,24 @@ mod tests {
         server.join().unwrap();
         let (endpoint, server) = server_response(401, b"no".to_vec(), Duration::ZERO);
         let provider = with_endpoint(&endpoint, None).unwrap();
-        assert!(provider.check().unwrap_err().contains("credentials"));
+        assert!(matches!(
+            provider.check(),
+            Err(SpeechError::InvalidCredentials(_))
+        ));
         server.join().unwrap();
     }
 
     #[test]
     fn rejects_authentication_errors_and_invalid_responses() {
+        let (endpoint, server) = server_response(401, b"unauthorized".to_vec(), Duration::ZERO);
+        let mut provider = with_endpoint(&endpoint, None).unwrap();
+        assert!(matches!(
+            provider.transcribe(&[0.01; 1_600], &AtomicBool::new(false)),
+            Err(SpeechError::InvalidCredentials(_))
+        ));
+        server.join().unwrap();
+
         for (status, body, expected) in [
-            (401, b"unauthorized".to_vec(), "401"),
             (
                 200,
                 b"{\"other\":\"value\"}".to_vec(),
@@ -422,7 +432,8 @@ mod tests {
             let error = provider
                 .transcribe(&[0.01; 1_600], &AtomicBool::new(false))
                 .unwrap_err();
-            assert!(error.contains(expected), "{error}");
+            assert!(matches!(error, SpeechError::Network(_)));
+            assert!(error.to_string().contains(expected), "{error}");
             server.join().unwrap();
         }
     }
@@ -440,7 +451,7 @@ mod tests {
         let worker = std::thread::spawn(move || provider.transcribe(&[0.01; 1_600], &cancel));
         std::thread::sleep(Duration::from_millis(30));
         cancelled.store(true, Ordering::Relaxed);
-        assert_eq!(worker.join().unwrap().unwrap_err(), "Cancelled");
+        assert_eq!(worker.join().unwrap().unwrap_err(), SpeechError::Cancelled);
         server.join().unwrap();
     }
 }

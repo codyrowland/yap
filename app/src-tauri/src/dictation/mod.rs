@@ -200,7 +200,7 @@ pub async fn stop_recording(
             .then_some((recording.samples, recording.sample_rate));
         (request, transcribe::Audio { normalized, raw })
     };
-    let (engine, model) = request.settings.speech.describe();
+    let (engine, model) = yap_app::settings::describe_speech(&request.settings.speech);
     overlay::show(&app, Overlay::Transcribing { engine, model });
 
     let worker_cancelled = Arc::clone(&cancelled);

@@ -13,6 +13,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::speech::{SpeechConfig, cloud};
 
+/// Engine and model names shown in Yap's history and overlay.
+pub fn describe_speech(config: &SpeechConfig) -> (String, String) {
+    match config {
+        SpeechConfig::Local {
+            model_id, artifact, ..
+        } => (
+            "On-device".to_owned(),
+            crate::models::for_path(artifact)
+                .map(crate::models::display_name)
+                .unwrap_or_else(|| model_id.clone()),
+        ),
+        SpeechConfig::OpenAiCompatible { model_id, .. } => {
+            ("Self-hosted".to_owned(), model_id.clone())
+        }
+        SpeechConfig::Cloud {
+            provider, model_id, ..
+        } => (
+            cloud::provider(provider)
+                .map_or(provider.as_str(), |provider| provider.label)
+                .to_owned(),
+            model_id.clone(),
+        ),
+    }
+}
+
 pub const CURRENT_VERSION: u32 = 7;
 pub const DEFAULT_HOLD_KEY: &str = "Control+Space";
 pub const DEFAULT_TOGGLE_KEY: &str = "Control+Shift+Space";
@@ -589,24 +614,28 @@ mod tests {
 
     #[test]
     fn speech_config_follows_the_selected_engine() {
+        use crate::speech::LocalEngine;
         let mut settings = Settings::default();
         assert!(settings.speech_config().is_err());
         settings.local_model_path = Some("models/ggml-base.bin".into());
         assert!(matches!(
             settings.speech_config(),
-            Ok(SpeechConfig::Local { model_id, adapter, .. })
-                if model_id == "base" && adapter == "whisper.cpp"
+            Ok(SpeechConfig::Local { model_id, engine: LocalEngine::Whisper, .. })
+                if model_id == "base"
         ));
         settings.local_model_path = Some("models/parakeet-tdt-0.6b-v3".into());
         assert!(matches!(
             settings.speech_config(),
-            Ok(SpeechConfig::Local { model_id, adapter, .. })
-                if model_id == "parakeet-tdt-0.6b-v3" && adapter == "sherpa-onnx"
+            Ok(SpeechConfig::Local { model_id, engine: LocalEngine::SherpaOffline, .. })
+                if model_id == "parakeet-tdt-0.6b-v3"
         ));
         settings.local_model_path = Some("models/my-finetune.bin".into());
         assert!(matches!(
             settings.speech_config(),
-            Ok(SpeechConfig::Local { adapter, .. }) if adapter == "whisper.cpp"
+            Ok(SpeechConfig::Local {
+                engine: LocalEngine::Whisper,
+                ..
+            })
         ));
         settings.engine = Engine::Cloud;
         settings.cloud_provider = "groq".into();

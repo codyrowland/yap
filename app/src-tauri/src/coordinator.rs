@@ -215,7 +215,7 @@ impl<D: Clone> Coordinator<D> {
 
         let destination = job.destination.clone();
         let text = job.text.take().unwrap();
-        let (engine, model) = job.settings.speech.describe();
+        let (engine, model) = crate::settings::describe_speech(&job.settings.speech);
         let info = JobInfo {
             duration_seconds: job.audio_seconds,
             engine,
@@ -319,7 +319,7 @@ mod tests {
         Settings {
             microphone_index: 2,
             speech: SpeechConfig::Local {
-                adapter: "whisper.cpp".to_owned(),
+                engine: crate::speech::LocalEngine::Whisper,
                 model_id: "base".to_owned(),
                 artifact: "local-model.bin".into(),
             },

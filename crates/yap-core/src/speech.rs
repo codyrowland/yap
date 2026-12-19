@@ -1,27 +1,34 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+#[cfg(feature = "remote")]
+use std::time::Duration;
 
 #[cfg(feature = "remote")]
-use crate::credential_store::CredentialStore;
+use crate::credentials::CredentialLookup;
+use crate::{Result, SpeechError};
 
 pub mod cloud;
 #[cfg(feature = "remote")]
-pub mod openai_compatible;
+mod openai_compatible;
 #[cfg(feature = "local-sherpa")]
-pub mod sherpa;
-pub mod stream_input;
+mod sherpa;
+#[cfg(any(test, feature = "local-sherpa"))]
+mod stream_input;
 #[cfg(feature = "local-whisper")]
-pub mod whisper;
+mod whisper;
 
-/// `SpeechConfig::Local` adapters.
-pub const WHISPER_CPP: &str = "whisper.cpp";
-pub const SHERPA_OFFLINE: &str = "sherpa-onnx";
-pub const SHERPA_STREAMING: &str = "sherpa-onnx-streaming";
+/// On-device speech recognition engine selected for a local model artifact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalEngine {
+    Whisper,
+    SherpaOffline,
+    SherpaStreaming,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SpeechConfig {
     Local {
-        adapter: String,
+        engine: LocalEngine,
         model_id: String,
         artifact: PathBuf,
     },
@@ -52,14 +59,14 @@ impl SpeechConfig {
             },
             |model| model.id.to_owned(),
         );
-        let adapter = match model.map(|model| model.family) {
-            Some(Family::Parakeet | Family::Moonshine) => SHERPA_OFFLINE,
-            Some(Family::Nemotron) => SHERPA_STREAMING,
-            // Unknown files are treated as whisper.cpp models, as before.
-            Some(Family::Whisper) | None => WHISPER_CPP,
+        let engine = match model.map(|model| model.family) {
+            Some(Family::Parakeet | Family::Moonshine) => LocalEngine::SherpaOffline,
+            Some(Family::Nemotron) => LocalEngine::SherpaStreaming,
+            // Unknown files are treated as whisper.cpp models.
+            Some(Family::Whisper) | None => LocalEngine::Whisper,
         };
         Self::Local {
-            adapter: adapter.to_owned(),
+            engine,
             model_id,
             artifact,
         }
@@ -67,36 +74,17 @@ impl SpeechConfig {
 
     /// True for on-device engines that decode while recording.
     pub fn streams(&self) -> bool {
-        matches!(self, SpeechConfig::Local { adapter, .. } if adapter == SHERPA_STREAMING)
-    }
-
-    /// Engine and model names shown in history and the overlay.
-    pub fn describe(&self) -> (String, String) {
-        match self {
+        matches!(
+            self,
             SpeechConfig::Local {
-                model_id, artifact, ..
-            } => (
-                "On-device".to_owned(),
-                crate::models::for_path(artifact)
-                    .map(crate::models::display_name)
-                    .unwrap_or_else(|| model_id.clone()),
-            ),
-            SpeechConfig::OpenAiCompatible { model_id, .. } => {
-                ("Self-hosted".to_owned(), model_id.clone())
+                engine: LocalEngine::SherpaStreaming,
+                ..
             }
-            SpeechConfig::Cloud {
-                provider, model_id, ..
-            } => (
-                cloud::provider(provider)
-                    .map_or(provider.as_str(), |provider| provider.label)
-                    .to_owned(),
-                model_id.clone(),
-            ),
-        }
+        )
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transcript {
     pub text: String,
     pub model_id: String,
@@ -109,7 +97,7 @@ pub trait SpeechProvider: Send {
         &mut self,
         samples_16k_mono: &[f32],
         cancelled: &AtomicBool,
-    ) -> Result<Transcript, String>;
+    ) -> Result<Transcript>;
 
     /// Streaming engines return a session to feed while recording.
     fn start_live(&mut self) -> Option<Box<dyn LiveSession>> {
@@ -130,36 +118,36 @@ pub trait LiveSession: Send {
 pub fn load_local(
     artifact: impl Into<PathBuf>,
     language: Option<&str>,
-) -> Result<Box<dyn SpeechProvider>, String> {
+) -> Result<Box<dyn SpeechProvider>> {
     load_local_config(&SpeechConfig::local(artifact.into()), language)
 }
 
 fn load_local_config(
     config: &SpeechConfig,
     language: Option<&str>,
-) -> Result<Box<dyn SpeechProvider>, String> {
+) -> Result<Box<dyn SpeechProvider>> {
     #[cfg(not(any(feature = "local-whisper", feature = "local-sherpa")))]
     let _ = language;
     match config {
         #[cfg(feature = "local-whisper")]
         SpeechConfig::Local {
-            adapter,
+            engine: LocalEngine::Whisper,
             model_id,
             artifact,
-        } if adapter == WHISPER_CPP => Ok(Box::new(whisper::LocalWhisper::load(
+        } => Ok(Box::new(whisper::LocalWhisper::load(
             model_id.clone(),
             artifact,
             language,
         )?)),
         #[cfg(feature = "local-sherpa")]
         SpeechConfig::Local {
-            adapter,
+            engine: LocalEngine::SherpaOffline,
             model_id,
             artifact,
-        } if adapter == SHERPA_OFFLINE => {
+        } => {
             let family = crate::models::for_path(artifact)
                 .map(|model| model.family)
-                .ok_or("Unknown on-device model")?;
+                .ok_or_else(|| SpeechError::ModelNotFound("Unknown on-device model".to_owned()))?;
             Ok(Box::new(sherpa::OfflineSherpa::load(
                 family,
                 model_id.clone(),
@@ -168,28 +156,32 @@ fn load_local_config(
         }
         #[cfg(feature = "local-sherpa")]
         SpeechConfig::Local {
-            adapter,
+            engine: LocalEngine::SherpaStreaming,
             model_id,
             artifact,
-        } if adapter == SHERPA_STREAMING => Ok(Box::new(sherpa::StreamingSherpa::load(
+        } => Ok(Box::new(sherpa::StreamingSherpa::load(
             model_id.clone(),
             artifact,
             language,
         )?)),
-        SpeechConfig::Local { .. } => {
-            Err("Selected on-device engine is not included in this build".to_owned())
-        }
-        _ => Err("Expected an on-device model".to_owned()),
+        #[cfg(not(all(feature = "local-whisper", feature = "local-sherpa")))]
+        SpeechConfig::Local { .. } => Err(SpeechError::ModelUnavailable(
+            "Selected on-device engine is not included in this build".to_owned(),
+        )),
+        _ => Err(SpeechError::InvalidConfig(
+            "Expected an on-device model".to_owned(),
+        )),
     }
 }
 
 #[cfg(feature = "remote")]
-/// `language` is an ISO-639-1 code, or `None` to let the engine detect it.
+/// Load a local or remote provider. `language` is an ISO-639-1 code, or `None`
+/// to let the engine detect it.
 pub fn load_provider(
     config: &SpeechConfig,
     language: Option<&str>,
-    credentials: &dyn CredentialStore,
-) -> Result<Box<dyn SpeechProvider>, String> {
+    credentials: &dyn CredentialLookup,
+) -> Result<Box<dyn SpeechProvider>> {
     match config {
         SpeechConfig::Local { .. } => load_local_config(config, language),
         SpeechConfig::OpenAiCompatible {
@@ -217,6 +209,45 @@ pub fn load_provider(
     }
 }
 
+#[cfg(feature = "remote")]
+/// Sends one second of silence to verify a remote or cloud endpoint,
+/// credentials, and model configuration. Returns the round-trip time.
+pub fn check_connection(
+    config: &SpeechConfig,
+    credentials: &dyn CredentialLookup,
+) -> Result<Duration> {
+    let provider = match config {
+        SpeechConfig::OpenAiCompatible {
+            model_id,
+            endpoint,
+            api_key_env,
+        } => openai_compatible::OpenAiCompatible::new(
+            model_id.clone(),
+            endpoint,
+            api_key_env.as_deref(),
+            None,
+            credentials,
+        )?,
+        SpeechConfig::Cloud {
+            provider,
+            model_id,
+            base_url,
+        } => openai_compatible::OpenAiCompatible::cloud(
+            model_id.clone(),
+            provider,
+            base_url,
+            None,
+            credentials,
+        )?,
+        SpeechConfig::Local { .. } => {
+            return Err(SpeechError::InvalidConfig(
+                "Connection checks only apply to remote or cloud providers".to_owned(),
+            ));
+        }
+    };
+    provider.check()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,24 +259,16 @@ mod tests {
     struct NoCredentials;
 
     #[cfg(feature = "remote")]
-    impl CredentialStore for NoCredentials {
-        fn read(&self, _: &str) -> Result<Option<String>, String> {
+    impl CredentialLookup for NoCredentials {
+        fn lookup(&self, _: &crate::CredentialKey) -> Result<Option<String>> {
             Ok(None)
-        }
-
-        fn write(&self, _: &str, _: &str) -> Result<(), String> {
-            Err("Read-only".to_owned())
-        }
-
-        fn delete(&self, _: &str) -> Result<(), String> {
-            Err("Read-only".to_owned())
         }
     }
 
     impl SpeechProvider for FakeSpeech {
-        fn transcribe(&mut self, _: &[f32], cancelled: &AtomicBool) -> Result<Transcript, String> {
+        fn transcribe(&mut self, _: &[f32], cancelled: &AtomicBool) -> Result<Transcript> {
             if cancelled.load(Ordering::Relaxed) {
-                return Err("Cancelled".to_owned());
+                return Err(SpeechError::Cancelled);
             }
 
             Ok(Transcript {
@@ -257,14 +280,8 @@ mod tests {
 
     #[cfg(feature = "remote")]
     #[test]
-    fn unsupported_adapter_never_falls_back_to_another_location() {
-        let config = SpeechConfig::Local {
-            adapter: "unknown".to_owned(),
-            model_id: "test".to_owned(),
-            artifact: "missing.bin".into(),
-        };
-        assert!(load_provider(&config, None, &NoCredentials).is_err());
-        assert!(
+    fn unsupported_providers_return_typed_errors_and_never_fall_back() {
+        assert!(matches!(
             load_provider(
                 &SpeechConfig::Cloud {
                     provider: "unknown".to_owned(),
@@ -273,10 +290,10 @@ mod tests {
                 },
                 None,
                 &NoCredentials
-            )
-            .is_err()
-        );
-        assert!(
+            ),
+            Err(SpeechError::ModelUnavailable(_))
+        ));
+        assert!(matches!(
             load_provider(
                 &SpeechConfig::OpenAiCompatible {
                     model_id: "test".to_owned(),
@@ -285,9 +302,21 @@ mod tests {
                 },
                 None,
                 &NoCredentials
-            )
-            .is_err()
-        );
+            ),
+            Err(SpeechError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            load_provider(
+                &SpeechConfig::Cloud {
+                    provider: "openai".to_owned(),
+                    model_id: "whisper-1".to_owned(),
+                    base_url: String::new(),
+                },
+                None,
+                &NoCredentials
+            ),
+            Err(SpeechError::InvalidCredentials(_))
+        ));
     }
 
     #[test]
@@ -299,6 +328,9 @@ mod tests {
             "test transcript"
         );
         cancelled.store(true, Ordering::Relaxed);
-        assert!(provider.transcribe(&[0.1], &cancelled).is_err());
+        assert!(matches!(
+            provider.transcribe(&[0.1], &cancelled),
+            Err(SpeechError::Cancelled)
+        ));
     }
 }

@@ -38,7 +38,8 @@ pub(super) fn run(
     let mut provider = engines.take(speech, &language)?;
     let result = provider
         .transcribe(&audio.normalized, cancelled)
-        .map(|transcript| transcript.text);
+        .map(|transcript| transcript.text)
+        .map_err(|error| error.to_string());
     engines.keep(speech, language, provider);
     result
 }

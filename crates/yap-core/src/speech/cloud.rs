@@ -7,6 +7,8 @@
 
 use serde::Serialize;
 
+use crate::{Result, SpeechError};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Field {
@@ -181,7 +183,7 @@ pub fn provider(id: &str) -> Option<&'static Provider> {
 
 /// The transcription URL for a supported provider and model. `custom_base_url`
 /// is only used by the custom provider.
-pub fn endpoint(provider: &str, model: &str, custom_base_url: &str) -> Result<String, String> {
+pub fn endpoint(provider: &str, model: &str, custom_base_url: &str) -> Result<String> {
     match provider {
         "openai" => Ok("https://api.openai.com/v1/audio/transcriptions".to_owned()),
         "groq" => Ok("https://api.groq.com/openai/v1/audio/transcriptions".to_owned()),
@@ -198,8 +200,12 @@ pub fn endpoint(provider: &str, model: &str, custom_base_url: &str) -> Result<St
             "{}/audio/transcriptions",
             custom_base_url.trim().trim_end_matches('/')
         )),
-        "custom" => Err("Enter a base URL for the custom API".to_owned()),
-        _ => Err("This cloud provider is not supported yet".to_owned()),
+        "custom" => Err(SpeechError::InvalidConfig(
+            "Enter a base URL for the custom API".to_owned(),
+        )),
+        _ => Err(SpeechError::ModelUnavailable(
+            "This cloud provider is not supported yet".to_owned(),
+        )),
     }
 }
 

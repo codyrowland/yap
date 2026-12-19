@@ -5,6 +5,7 @@
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
+use yap_app::credential_store::YapCredentials;
 use yap_app::settings::Settings;
 use yap_app::speech::{self, SpeechConfig, SpeechProvider};
 
@@ -32,7 +33,8 @@ impl Engines {
 
     pub fn system() -> Self {
         Self::new(Box::new(|speech, language| {
-            speech::load_provider(speech, language, platform::credential_store())
+            let lookup = YapCredentials(platform::credential_store());
+            speech::load_provider(speech, language, &lookup).map_err(|error| error.to_string())
         }))
     }
 

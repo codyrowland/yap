@@ -155,7 +155,7 @@ pub fn listen(app: AppHandle) {
                                     Settings {
                                         microphone_index: 0,
                                         speech: SpeechConfig::Local {
-                                            adapter: "test".to_owned(),
+                                            engine: yap_app::speech::LocalEngine::Whisper,
                                             model_id: "test".to_owned(),
                                             artifact: PathBuf::new(),
                                         },

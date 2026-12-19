@@ -1,7 +1,7 @@
 use tauri::State;
-use yap_app::credential_store;
+use yap_app::credential_store::{self, YapCredentials};
 use yap_app::settings::Settings;
-use yap_app::speech::openai_compatible::OpenAiCompatible;
+use yap_app::speech::{self, SpeechConfig};
 
 use crate::platform::credential_store as credentials;
 use crate::state::{SessionState, SharedSettings, lock};
@@ -59,29 +59,28 @@ pub async fn test_connection(
 ) -> Result<u64, String> {
     let settings = settings.get();
     tauri::async_runtime::spawn_blocking(move || {
-        let provider = match kind.as_str() {
-            "cloud" => OpenAiCompatible::cloud(
-                settings.cloud_model(),
-                &settings.cloud_provider,
-                &settings.custom_base_url,
-                None,
-                credentials(),
-            )?,
+        let config = match kind.as_str() {
+            "cloud" => SpeechConfig::Cloud {
+                provider: settings.cloud_provider.clone(),
+                model_id: settings.cloud_model(),
+                base_url: settings.custom_base_url.clone(),
+            },
             "remote" => {
                 if settings.remote_endpoint.is_empty() || settings.remote_model.trim().is_empty() {
                     return Err("Enter a server URL and model".to_owned());
                 }
-                OpenAiCompatible::new(
-                    settings.remote_model.clone(),
-                    &settings.remote_endpoint,
-                    settings.remote_api_key_env.as_deref(),
-                    None,
-                    credentials(),
-                )?
+                SpeechConfig::OpenAiCompatible {
+                    model_id: settings.remote_model.clone(),
+                    endpoint: settings.remote_endpoint.clone(),
+                    api_key_env: settings.remote_api_key_env.clone(),
+                }
             }
             _ => return Err("Unknown engine".to_owned()),
         };
-        provider.check().map(|elapsed| elapsed.as_millis() as u64)
+        let lookup = YapCredentials(credentials());
+        speech::check_connection(&config, &lookup)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?

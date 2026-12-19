@@ -4,8 +4,7 @@
 //!   merged decoder). They transcribe the whole recording after release.
 //! - [`StreamingSherpa`]: Nemotron streaming transducers. They decode while
 //!   you speak; [`SpeechProvider::start_live`] hands out a session that the
-//!   dictation pipeline feeds during recording, so the overlay can show
-//!   partial text and the final result is ready almost as soon as you stop.
+//!   dictation pipeline feeds during recording.
 //!
 //! Each model folder holds the files listed by `models::required_files`.
 
@@ -22,6 +21,7 @@ use sherpa_onnx::{
 use super::stream_input::StreamInput;
 use super::{LiveSession, SpeechProvider, Transcript};
 use crate::models::{self, Family};
+use crate::{Result, SpeechError};
 
 /// Leaves a core or two for the UI and the app being dictated into.
 fn threads() -> i32 {
@@ -30,15 +30,15 @@ fn threads() -> i32 {
         .unwrap_or(2) as i32
 }
 
-fn check_folder(family: Family, folder: &Path) -> Result<(), String> {
+fn check_folder(family: Family, folder: &Path) -> Result<()> {
     match models::required_files(family)
         .iter()
         .find(|file| !folder.join(file).is_file())
     {
-        Some(missing) => Err(format!(
-            "The {} model is incomplete ({missing} is missing); download it again in Settings",
+        Some(missing) => Err(SpeechError::ModelNotFound(format!(
+            "The {} model is incomplete ({missing} is missing)",
             family.name()
-        )),
+        ))),
         None => Ok(()),
     }
 }
@@ -47,13 +47,13 @@ fn file(folder: &Path, name: &str) -> Option<String> {
     Some(folder.join(name).to_string_lossy().into_owned())
 }
 
-pub struct OfflineSherpa {
+pub(super) struct OfflineSherpa {
     recognizer: OfflineRecognizer,
     model_id: String,
 }
 
 impl OfflineSherpa {
-    pub fn load(family: Family, model_id: String, folder: &Path) -> Result<Self, String> {
+    pub(super) fn load(family: Family, model_id: String, folder: &Path) -> Result<Self> {
         check_folder(family, folder)?;
         let mut config = OfflineRecognizerConfig::default();
         match family {
@@ -73,10 +73,10 @@ impl OfflineSherpa {
                 };
             }
             Family::Whisper | Family::Nemotron => {
-                return Err(format!(
+                return Err(SpeechError::InvalidConfig(format!(
                     "{} is not an offline sherpa-onnx model",
                     family.name()
-                ));
+                )));
             }
         }
         config.model_config.tokens = file(folder, "tokens.txt");
@@ -84,10 +84,7 @@ impl OfflineSherpa {
         config.model_config.provider = Some("cpu".to_owned());
         config.decoding_method = Some("greedy_search".to_owned());
         let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
-            format!(
-                "Could not load the {} model; download it again in Settings",
-                family.name()
-            )
+            SpeechError::Inference(format!("Could not load the {} model", family.name()))
         })?;
         Ok(Self {
             recognizer,
@@ -101,25 +98,27 @@ impl SpeechProvider for OfflineSherpa {
         &mut self,
         samples_16k_mono: &[f32],
         cancelled: &AtomicBool,
-    ) -> Result<Transcript, String> {
+    ) -> Result<Transcript> {
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
         if samples_16k_mono.len() < 1_600 {
-            return Err("No meaningful audio".to_owned());
+            return Err(SpeechError::InvalidAudio("No meaningful audio".to_owned()));
         }
 
         let stream = self.recognizer.create_stream();
         stream.accept_waveform(16_000, samples_16k_mono);
         self.recognizer.decode(&stream);
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
 
         let text = stream
             .get_result()
             .map(|result| result.text.trim().to_owned())
-            .ok_or("The on-device model returned no result")?;
+            .ok_or_else(|| {
+                SpeechError::Inference("The on-device model returned no result".to_owned())
+            })?;
         Ok(Transcript {
             text,
             model_id: self.model_id.clone(),
@@ -127,7 +126,7 @@ impl SpeechProvider for OfflineSherpa {
     }
 }
 
-pub struct StreamingSherpa {
+pub(super) struct StreamingSherpa {
     recognizer: Arc<OnlineRecognizer>,
     model_id: String,
     /// Per-stream language for multilingual models ("auto" to detect).
@@ -136,7 +135,7 @@ pub struct StreamingSherpa {
 
 impl StreamingSherpa {
     /// `language` is only used by models that accept one (Nemotron 3.5).
-    pub fn load(model_id: String, folder: &Path, language: Option<&str>) -> Result<Self, String> {
+    pub(super) fn load(model_id: String, folder: &Path, language: Option<&str>) -> Result<Self> {
         check_folder(Family::Nemotron, folder)?;
         let mut config = OnlineRecognizerConfig::default();
         config.model_config.transducer = OnlineTransducerModelConfig {
@@ -149,8 +148,9 @@ impl StreamingSherpa {
         config.model_config.provider = Some("cpu".to_owned());
         config.decoding_method = Some("greedy_search".to_owned());
         config.max_active_paths = 4;
-        let recognizer = OnlineRecognizer::create(&config)
-            .ok_or("Could not load the Nemotron model; download it again in Settings")?;
+        let recognizer = OnlineRecognizer::create(&config).ok_or_else(|| {
+            SpeechError::Inference("Could not load the Nemotron model".to_owned())
+        })?;
         let multilingual = models::model(&model_id).is_some_and(models::accepts_language);
         Ok(Self {
             recognizer: Arc::new(recognizer),
@@ -221,17 +221,17 @@ impl SpeechProvider for StreamingSherpa {
         &mut self,
         samples_16k_mono: &[f32],
         cancelled: &AtomicBool,
-    ) -> Result<Transcript, String> {
+    ) -> Result<Transcript> {
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
         if samples_16k_mono.len() < 1_600 {
-            return Err("No meaningful audio".to_owned());
+            return Err(SpeechError::InvalidAudio("No meaningful audio".to_owned()));
         }
         let mut live = Box::new(self.session());
         live.feed(16_000, samples_16k_mono);
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
         Ok(Transcript {
             text: live.finish(),
@@ -254,12 +254,17 @@ mod tests {
         let error = OfflineSherpa::load(Family::Parakeet, "p".into(), folder)
             .err()
             .unwrap();
-        assert!(error.contains("encoder.int8.onnx"), "{error}");
+        assert!(matches!(error, SpeechError::ModelNotFound(_)));
+        assert!(error.to_string().contains("encoder.int8.onnx"), "{error}");
         let error = OfflineSherpa::load(Family::Moonshine, "m".into(), folder)
             .err()
             .unwrap();
-        assert!(error.contains("encoder_model.ort"), "{error}");
-        assert!(StreamingSherpa::load("n".into(), folder, None).is_err());
+        assert!(matches!(error, SpeechError::ModelNotFound(_)));
+        assert!(error.to_string().contains("encoder_model.ort"), "{error}");
+        assert!(matches!(
+            StreamingSherpa::load("n".into(), folder, None),
+            Err(SpeechError::ModelNotFound(_))
+        ));
     }
 
     /// Set YAP_TEST_MODEL_DIR to a folder holding downloaded models (one

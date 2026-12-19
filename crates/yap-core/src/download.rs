@@ -1,6 +1,5 @@
-//! Downloading, verifying and unpacking the files the catalogs list
-//! (`models`, `cleanup`). Every download is checked against a pinned size
-//! and SHA-256 before use.
+//! Downloading, verifying and unpacking the files the catalogs list.
+//! Every download is checked against a pinned size and SHA-256 before use.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -11,16 +10,19 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::models::COMPLETE_MARKER;
+use crate::{Result, SpeechError};
 
 pub fn unpacked(folder: &Path) -> bool {
     folder.join(COMPLETE_MARKER).is_file()
 }
 
-pub fn verify(file: &mut File, expected: &str) -> Result<(), String> {
+pub fn verify(file: &mut File, expected: &str) -> Result<()> {
     let mut hasher = Sha256::new();
-    std::io::copy(file, &mut hasher).map_err(|error| error.to_string())?;
+    std::io::copy(file, &mut hasher).map_err(|error| SpeechError::Io(error.to_string()))?;
     if format!("{:x}", hasher.finalize()) != expected {
-        return Err("Downloaded model failed integrity check".to_owned());
+        return Err(SpeechError::Io(
+            "Downloaded model failed integrity check".to_owned(),
+        ));
     }
 
     Ok(())
@@ -36,60 +38,65 @@ pub fn fetch(
     sha256: &str,
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(u64),
-) -> Result<(), String> {
+) -> Result<()> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(3_600))
         .build()
-        .map_err(|_| "Could not start model download".to_owned())?;
+        .map_err(|_| SpeechError::Network("Could not start model download".to_owned()))?;
     let mut response = client
         .get(url)
         .send()
-        .map_err(|_| "Could not connect to model host".to_owned())?
+        .map_err(|_| SpeechError::Network("Could not connect to model host".to_owned()))?
         .error_for_status()
-        .map_err(|_| "Model download failed".to_owned())?;
+        .map_err(|_| SpeechError::Network("Model download failed".to_owned()))?;
     if response
         .content_length()
         .is_some_and(|length| length != bytes)
     {
-        return Err("Model download had unexpected size".to_owned());
+        return Err(SpeechError::Network(
+            "Model download had unexpected size".to_owned(),
+        ));
     }
 
-    let mut file = File::create(partial).map_err(|error| error.to_string())?;
+    let mut file = File::create(partial).map_err(|error| SpeechError::Io(error.to_string()))?;
     let mut buffer = [0_u8; 64 * 1024];
     let mut downloaded = 0_u64;
     loop {
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
 
         let count = response
             .read(&mut buffer)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| SpeechError::Network(error.to_string()))?;
         if count == 0 {
             break;
         }
 
         downloaded += count as u64;
         if downloaded > bytes {
-            return Err("Model download exceeded expected size".to_owned());
+            return Err(SpeechError::Network(
+                "Model download exceeded expected size".to_owned(),
+            ));
         }
 
         file.write_all(&buffer[..count])
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| SpeechError::Io(error.to_string()))?;
         progress(downloaded);
     }
 
     if downloaded != bytes {
-        return Err("Incomplete model download".to_owned());
+        return Err(SpeechError::Network("Incomplete model download".to_owned()));
     }
 
-    file.sync_all().map_err(|error| error.to_string())?;
+    file.sync_all()
+        .map_err(|error| SpeechError::Io(error.to_string()))?;
     drop(file);
-    let mut file = File::open(partial).map_err(|error| error.to_string())?;
+    let mut file = File::open(partial).map_err(|error| SpeechError::Io(error.to_string()))?;
     verify(&mut file, sha256)?;
     if cancelled.load(Ordering::Relaxed) {
-        return Err("Cancelled".to_owned());
+        return Err(SpeechError::Cancelled);
     }
     Ok(())
 }
@@ -104,17 +111,15 @@ pub fn staging_dir(destination: &Path) -> PathBuf {
 
 /// Fills a staging folder with `fill`, marks it complete and moves it to
 /// `destination`. On failure nothing is left behind.
-fn into_folder(
-    destination: &Path,
-    fill: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+fn into_folder(destination: &Path, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let staging = staging_dir(destination);
     let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&staging).map_err(|error| SpeechError::Io(error.to_string()))?;
     let result = fill(&staging).and_then(|()| {
-        fs::write(staging.join(COMPLETE_MARKER), []).map_err(|error| error.to_string())?;
+        fs::write(staging.join(COMPLETE_MARKER), [])
+            .map_err(|error| SpeechError::Io(error.to_string()))?;
         let _ = fs::remove_dir_all(destination);
-        fs::rename(&staging, destination).map_err(|error| error.to_string())
+        fs::rename(&staging, destination).map_err(|error| SpeechError::Io(error.to_string()))
     });
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
@@ -130,19 +135,20 @@ pub fn unpack_tar_bz2(
     destination: &Path,
     wanted: &[&str],
     cancelled: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<()> {
     into_folder(destination, |staging| {
-        let file = File::open(archive).map_err(|error| error.to_string())?;
+        let file = File::open(archive).map_err(|error| SpeechError::Io(error.to_string()))?;
         let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(std::io::BufReader::new(file)));
         let mut found = vec![false; wanted.len()];
         for entry in tar
             .entries()
-            .map_err(|_| "Model archive is damaged".to_owned())?
+            .map_err(|_| SpeechError::Io("Model archive is damaged".to_owned()))?
         {
             if cancelled.load(Ordering::Relaxed) {
-                return Err("Cancelled".to_owned());
+                return Err(SpeechError::Cancelled);
             }
-            let mut entry = entry.map_err(|_| "Model archive is damaged".to_owned())?;
+            let mut entry =
+                entry.map_err(|_| SpeechError::Io("Model archive is damaged".to_owned()))?;
             if !entry.header().entry_type().is_file() {
                 continue;
             }
@@ -156,10 +162,10 @@ pub fn unpack_tar_bz2(
             else {
                 continue;
             };
-            let mut output =
-                File::create(staging.join(wanted[index])).map_err(|error| error.to_string())?;
+            let mut output = File::create(staging.join(wanted[index]))
+                .map_err(|error| SpeechError::Io(error.to_string()))?;
             std::io::copy(&mut entry, &mut output)
-                .map_err(|_| "Could not unpack model".to_owned())?;
+                .map_err(|_| SpeechError::Io("Could not unpack model".to_owned()))?;
             found[index] = true;
         }
         if let Some(missing) = wanted
@@ -167,7 +173,9 @@ pub fn unpack_tar_bz2(
             .zip(found)
             .find_map(|(name, found)| (!found).then_some(*name))
         {
-            return Err(format!("Model archive is missing {missing}"));
+            return Err(SpeechError::Io(format!(
+                "Model archive is missing {missing}"
+            )));
         }
         Ok(())
     })
@@ -181,15 +189,15 @@ pub fn unpack_zip(
     destination: &Path,
     keep: impl Fn(&str) -> bool,
     required: &str,
-) -> Result<(), String> {
+) -> Result<()> {
     into_folder(destination, |staging| {
-        let file = File::open(archive).map_err(|error| error.to_string())?;
-        let mut zip =
-            zip::ZipArchive::new(file).map_err(|_| "Runtime archive is damaged".to_owned())?;
+        let file = File::open(archive).map_err(|error| SpeechError::Io(error.to_string()))?;
+        let mut zip = zip::ZipArchive::new(file)
+            .map_err(|_| SpeechError::Io("Runtime archive is damaged".to_owned()))?;
         for index in 0..zip.len() {
             let mut entry = zip
                 .by_index(index)
-                .map_err(|_| "Runtime archive is damaged".to_owned())?;
+                .map_err(|_| SpeechError::Io("Runtime archive is damaged".to_owned()))?;
             if !entry.is_file() {
                 continue;
             }
@@ -203,13 +211,15 @@ pub fn unpack_zip(
             if !keep(&name) {
                 continue;
             }
-            let mut output =
-                File::create(staging.join(&name)).map_err(|error| error.to_string())?;
+            let mut output = File::create(staging.join(&name))
+                .map_err(|error| SpeechError::Io(error.to_string()))?;
             std::io::copy(&mut entry, &mut output)
-                .map_err(|_| "Could not unpack the clean-up runtime".to_owned())?;
+                .map_err(|_| SpeechError::Io("Could not unpack archive".to_owned()))?;
         }
         if !staging.join(required).is_file() {
-            return Err(format!("Runtime archive is missing {required}"));
+            return Err(SpeechError::Io(format!(
+                "Runtime archive is missing {required}"
+            )));
         }
         Ok(())
     })
@@ -233,13 +243,13 @@ mod tests {
             .is_ok()
         );
         file.rewind().unwrap();
-        assert!(
+        assert!(matches!(
             verify(
                 &mut file,
                 "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
-            )
-            .is_err()
-        );
+            ),
+            Err(SpeechError::Io(_))
+        ));
         fs::remove_file(path).unwrap();
     }
 

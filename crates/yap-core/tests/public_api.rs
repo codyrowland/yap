@@ -1,4 +1,4 @@
-use yap_core::{SpeechConfig, models, speech};
+use yap_core::{LocalEngine, SpeechConfig, SpeechError, models};
 
 #[test]
 fn local_paths_select_the_correct_provider_without_loading_weights() {
@@ -7,7 +7,7 @@ fn local_paths_select_the_correct_provider_without_loading_weights() {
         let config = SpeechConfig::local(path.clone());
         assert_eq!(config.streams(), model.family.streaming());
         let SpeechConfig::Local {
-            adapter,
+            engine,
             model_id,
             artifact,
         } = config
@@ -17,15 +17,24 @@ fn local_paths_select_the_correct_provider_without_loading_weights() {
         assert_eq!(model_id, model.id);
         assert_eq!(artifact, path);
         let expected = match model.family {
-            models::Family::Whisper => speech::WHISPER_CPP,
-            models::Family::Nemotron => speech::SHERPA_STREAMING,
-            models::Family::Parakeet | models::Family::Moonshine => speech::SHERPA_OFFLINE,
+            models::Family::Whisper => LocalEngine::Whisper,
+            models::Family::Nemotron => LocalEngine::SherpaStreaming,
+            models::Family::Parakeet | models::Family::Moonshine => LocalEngine::SherpaOffline,
         };
-        assert_eq!(adapter, expected);
+        assert_eq!(engine, expected);
     }
 }
 
 #[test]
-fn missing_model_returns_an_error_without_any_credentials() {
-    assert!(yap_core::load_local("missing/model.bin", None).is_err());
+fn missing_model_returns_typed_error_without_any_credentials() {
+    let error = yap_core::load_local("missing/model.bin", None)
+        .err()
+        .expect("missing model should error");
+    #[cfg(feature = "local-whisper")]
+    assert!(matches!(error, SpeechError::ModelNotFound(_)), "{error:?}");
+    #[cfg(not(feature = "local-whisper"))]
+    assert!(
+        matches!(error, SpeechError::ModelUnavailable(_)),
+        "{error:?}"
+    );
 }

@@ -43,6 +43,7 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 impl StreamInput {
     /// The rate every chunk is sent at, once known.
+    #[cfg(test)]
     pub fn rate(&self) -> Option<u32> {
         self.rate
     }

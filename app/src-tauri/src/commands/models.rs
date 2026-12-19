@@ -107,8 +107,8 @@ pub fn download_model(
         });
         let (state, error) = match result {
             Ok(_) => ("ready", None),
-            Err(error) if error == "Cancelled" => ("cancelled", None),
-            Err(error) => ("error", Some(error)),
+            Err(error) if error.is_cancelled() => ("cancelled", None),
+            Err(error) => ("error", Some(error.to_string())),
         };
         log_download(&id, state, error.as_deref());
         if let Ok(mut active) = downloads.lock() {
@@ -174,7 +174,7 @@ pub fn delete_model(
     }
     // Release the model if it is still loaded, so its files can be deleted.
     crate::dictation::unload(&app);
-    models::remove(model, &directory)
+    models::remove(model, &directory).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

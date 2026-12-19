@@ -24,8 +24,10 @@ fn main() -> Result<(), String> {
         samples: frames.iter().copied().map(f32::from_le_bytes).collect(),
         sample_rate,
     };
-    let mut engine = load_local(model, None)?;
-    let result = engine.transcribe(&recording.normalized_16k(), &AtomicBool::new(false))?;
+    let mut engine = load_local(model, None).map_err(|e| e.to_string())?;
+    let result = engine
+        .transcribe(&recording.normalized_16k(), &AtomicBool::new(false))
+        .map_err(|e| e.to_string())?;
     println!("{}", result.text);
     Ok(())
 }

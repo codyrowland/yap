@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "downloads")]
 use crate::download;
+use crate::{Result, SpeechError};
 
 pub(crate) const COMPLETE_MARKER: &str = ".yap-complete";
 
@@ -281,7 +282,7 @@ pub fn installed(model: &Model, directory: &Path) -> bool {
 }
 
 /// Deletes a downloaded model. Missing files are not an error.
-pub fn remove(model: &Model, directory: &Path) -> Result<(), String> {
+pub fn remove(model: &Model, directory: &Path) -> Result<()> {
     let path = path(model, directory);
     let result = if model.family.archived() {
         fs::remove_dir_all(&path)
@@ -291,7 +292,7 @@ pub fn remove(model: &Model, directory: &Path) -> Result<(), String> {
     match result {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(SpeechError::Io(error.to_string())),
     }
 }
 
@@ -303,11 +304,12 @@ pub fn download(
     directory: &Path,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(u64),
-) -> Result<PathBuf, String> {
-    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+) -> Result<PathBuf> {
+    fs::create_dir_all(directory).map_err(|error| SpeechError::Io(error.to_string()))?;
     let final_path = path(model, directory);
     if !model.family.archived() && installed(model, directory) {
-        let mut file = File::open(&final_path).map_err(|error| error.to_string())?;
+        let mut file =
+            File::open(&final_path).map_err(|error| SpeechError::Io(error.to_string()))?;
         if download::verify(&mut file, model.sha256).is_ok() {
             return Ok(final_path);
         }
@@ -319,7 +321,7 @@ pub fn download(
     let partial = directory.join(format!("{}.part", model.filename));
     let result = (|| {
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(SpeechError::Cancelled);
         }
 
         download::fetch(
@@ -338,7 +340,8 @@ pub fn download(
                 cancelled,
             )?;
         } else {
-            fs::rename(&partial, &final_path).map_err(|error| error.to_string())?;
+            fs::rename(&partial, &final_path)
+                .map_err(|error| SpeechError::Io(error.to_string()))?;
         }
         Ok(final_path.clone())
     })();
@@ -515,7 +518,8 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap_err();
-        assert!(error.contains("missing"), "{error}");
+        assert!(matches!(error, SpeechError::Io(_)));
+        assert!(error.to_string().contains("missing"), "{error}");
         assert!(!destination.exists());
         assert!(!staging_dir(&destination).exists());
         fs::remove_dir_all(directory).unwrap();
