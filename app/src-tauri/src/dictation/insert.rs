@@ -6,11 +6,10 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 use yap_app::coordinator::{Decision, JobInfo};
-use yap_app::settings::Insertion;
 
 use super::{history, notify};
 use crate::overlay::{self, Overlay};
-use crate::platform::{self, FieldWatch, PasteResult};
+use crate::platform::{self, FieldWatch};
 use crate::state::{SessionState, SharedSettings, Target};
 use crate::{own_window, talk_key_state};
 
@@ -132,7 +131,7 @@ async fn insert_external(app: &AppHandle, id: u64) -> Option<Result<Inserted, St
         .await
         .unwrap_or(false);
     let session_state = Arc::clone(app.state::<SessionState>().inner());
-    let (decision, method) = {
+    let (decision, method, cancelled) = {
         let mut session = session_state.lock().ok()?;
         if !session.coordinator.is_active(id) {
             return None;
@@ -143,8 +142,13 @@ async fn insert_external(app: &AppHandle, id: u64) -> Option<Result<Inserted, St
             _ => None,
         };
         let safe = verified && modifiers_ready && original.is_some_and(platform::still_focused);
+        let cancelled = session.coordinator.cancel_flag(id)?;
         let decision = session.coordinator.begin_insert(id, safe);
-        (decision, app.state::<SharedSettings>().get().insertion)
+        (
+            decision,
+            app.state::<SharedSettings>().get().insertion,
+            cancelled,
+        )
     };
     let Decision::Insert {
         destination: Some(Target::App(destination)),
@@ -156,15 +160,10 @@ async fn insert_external(app: &AppHandle, id: u64) -> Option<Result<Inserted, St
         return Some(Err(LOST_FOCUS.to_owned()));
     };
 
-    let state = Arc::clone(&session_state);
     let target = destination.clone();
     let typed = format!("{text} ");
     let submitted = tauri::async_runtime::spawn_blocking(move || {
-        let ready = state
-            .lock()
-            .is_ok_and(|session| !session.coordinator.closed())
-            && platform::still_focused(&target);
-        ready && send_text(id, &typed, method)
+        platform::insert(&typed, method, &target, cancelled)
     })
     .await
     .unwrap_or(false);
@@ -213,27 +212,6 @@ fn field_watch_passed(verifier: &Mutex<FieldWatch>, id: u64) -> bool {
         crate::logfile::write(&format!("insert {id}: field check failed: {why}"));
     }
     verified.is_ok()
-}
-
-/// Inserts `text` with the configured method. Paste falls back to typing when
-/// the clipboard stays busy or holds nothing Yap could restore.
-fn send_text(id: u64, text: &str, method: Insertion) -> bool {
-    match method {
-        Insertion::Type => platform::type_text(text),
-        Insertion::Paste => match platform::paste(text) {
-            PasteResult::Pasted => true,
-            PasteResult::Unavailable(reason) => {
-                crate::logfile::write(&format!(
-                    "insert {id}: paste unavailable ({reason}); typing instead"
-                ));
-                platform::type_text(text)
-            }
-            PasteResult::Failed => {
-                crate::logfile::write(&format!("insert {id}: paste failed"));
-                false
-            }
-        },
-    }
 }
 
 #[cfg(test)]

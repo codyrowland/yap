@@ -47,6 +47,7 @@ pub fn begin_recording(
     let job = JobSettings {
         microphone_index: settings.microphone_index,
         speech: settings.speech_config()?,
+        remote_api_key_env: settings.remote_api_key_env.clone(),
         language: settings.language_code(),
     };
     let index = job.microphone_index;

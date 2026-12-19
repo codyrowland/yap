@@ -14,6 +14,7 @@ const TRANSCRIPTION_LIMIT: Duration = Duration::from_secs(120);
 pub struct Settings {
     pub microphone_index: usize,
     pub speech: SpeechConfig,
+    pub remote_api_key_env: Option<String>,
     /// ISO-639-1 code, or `None` to auto-detect.
     pub language: Option<String>,
 }
@@ -318,6 +319,7 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             microphone_index: 2,
+            remote_api_key_env: None,
             speech: SpeechConfig::Local {
                 engine: crate::speech::LocalEngine::Whisper,
                 model_id: "base".to_owned(),

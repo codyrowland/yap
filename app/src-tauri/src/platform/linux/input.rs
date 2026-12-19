@@ -18,7 +18,7 @@ pub struct Destination {
     window: u64,
     pid: Option<u32>,
     class: Option<String>,
-    frame: Option<String>,
+    field: Option<super::wayland_state::FieldId>,
 }
 
 impl Destination {
@@ -35,6 +35,10 @@ impl Destination {
         Some(self) == current
     }
 
+    pub(super) fn terminal(&self) -> bool {
+        self.field.as_ref().is_some_and(|field| field.terminal)
+    }
+
     pub(super) fn pid(&self) -> Option<u32> {
         self.pid
     }
@@ -45,7 +49,7 @@ impl Destination {
             window: 1,
             pid: Some(pid),
             class: None,
-            frame: None,
+            field: None,
         }
     }
 }
@@ -97,12 +101,12 @@ pub fn app_in_front() -> bool {
 
 pub fn focused_destination() -> Option<Destination> {
     if super::wayland() {
-        let active = super::field_watch::active_window();
+        let field = super::field_watch::current_field()?;
         return Some(Destination {
             window: 0,
-            pid: active.as_ref().and_then(|active| active.pid),
+            pid: Some(field.pid),
             class: None,
-            frame: active.map(|active| active.frame),
+            field: Some(field),
         });
     }
 
@@ -116,7 +120,7 @@ pub fn focused_destination() -> Option<Destination> {
         window,
         pid,
         class,
-        frame: None,
+        field: None,
     })
 }
 
@@ -266,13 +270,6 @@ impl Drop for Keyboard {
 }
 
 pub fn type_text(text: &str) -> bool {
-    if super::wayland() {
-        return matches!(
-            super::remote::paste(text),
-            crate::platform::PasteResult::Pasted
-        );
-    }
-
     let Some(keyboard) = Keyboard::open() else {
         return false;
     };

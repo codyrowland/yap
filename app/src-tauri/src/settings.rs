@@ -207,7 +207,6 @@ impl Settings {
                 Ok(SpeechConfig::OpenAiCompatible {
                     model_id: self.remote_model.clone(),
                     endpoint: self.remote_endpoint.clone(),
-                    api_key_env: self.remote_api_key_env.clone(),
                 })
             }
         }

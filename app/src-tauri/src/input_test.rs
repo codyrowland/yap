@@ -57,14 +57,16 @@ impl Microphone for FakeMicrophone {
 struct FakeSpeech;
 
 impl SpeechProvider for FakeSpeech {
-    fn transcribe(&mut self, _: &[f32], cancelled: &AtomicBool) -> Result<Transcript, String> {
+    fn transcribe(&mut self, _: &[f32], cancelled: &AtomicBool) -> yap_core::Result<Transcript> {
         std::thread::sleep(std::time::Duration::from_millis(300));
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Err(yap_core::SpeechError::Cancelled);
         }
 
         if matches!(fixture(), Fixture::InferenceError) {
-            return Err("Test inference failure".to_owned());
+            return Err(yap_core::SpeechError::Inference(
+                "Test inference failure".to_owned(),
+            ));
         }
 
         Ok(Transcript {
@@ -94,7 +96,7 @@ pub fn fakes(
         cleanup_enabled: false,
         ..settings
     };
-    let engines = Engines::new(Box::new(|_, _| Ok(Box::new(FakeSpeech))));
+    let engines = Engines::new(Box::new(|_, _, _| Ok(Box::new(FakeSpeech))));
     (settings, Box::new(FakeMicrophone), engines)
 }
 
@@ -154,6 +156,7 @@ pub fn listen(app: AppHandle) {
                                 .start(
                                     Settings {
                                         microphone_index: 0,
+                                        remote_api_key_env: None,
                                         speech: SpeechConfig::Local {
                                             engine: yap_app::speech::LocalEngine::Whisper,
                                             model_id: "test".to_owned(),

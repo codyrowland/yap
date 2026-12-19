@@ -4,6 +4,9 @@ mod linux;
 mod macos;
 #[cfg(unix)]
 mod unix;
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "linux/wayland_state.rs"]
+mod wayland_state;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -28,8 +31,22 @@ pub use imp::use_xwayland;
 
 pub const BACKGROUND_ARG: &str = "--background";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WindowId(isize);
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WindowId {
+    Native(isize),
+    #[cfg(target_os = "linux")]
+    Wayland(Option<Destination>),
+}
+
+impl WindowId {
+    pub fn destination(self) -> Option<Destination> {
+        match self {
+            Self::Native(_) => focused_destination(),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(target) => target,
+        }
+    }
+}
 
 pub enum PasteResult {
     Pasted,
@@ -48,9 +65,15 @@ pub fn still_focused(original: &Destination) -> bool {
 }
 
 pub fn foreground_window() -> Option<WindowId> {
+    #[cfg(target_os = "linux")]
+    if linux::wayland() {
+        // An unknown external field can never be used as a paste target.
+        // Yap's own window verifies focus independently through its webview.
+        return Some(WindowId::Wayland(focused_destination()));
+    }
     Some(imp::input::foreground_window())
         .filter(|window| *window != 0)
-        .map(WindowId)
+        .map(WindowId::Native)
 }
 
 pub fn app_in_front() -> bool {
@@ -61,15 +84,45 @@ pub fn modifiers_released() -> bool {
     imp::input::modifiers_released()
 }
 
-pub fn type_text(text: &str) -> bool {
-    imp::input::type_text(text)
+pub fn insert(
+    text: &str,
+    method: yap_app::settings::Insertion,
+    target: &Destination,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> bool {
+    use yap_app::settings::Insertion;
+    let ready = || !cancelled.load(std::sync::atomic::Ordering::Acquire) && still_focused(target);
+    if !ready() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if linux::wayland() {
+        return matches!(
+            linux::remote::paste(text, target, cancelled),
+            PasteResult::Pasted
+        );
+    }
+    if method == Insertion::Type {
+        return imp::input::type_text(text);
+    }
+    match imp::clipboard::paste(text) {
+        PasteResult::Pasted => true,
+        PasteResult::Unavailable(reason) => {
+            crate::logfile::write(&format!("paste unavailable ({reason}); trying typing"));
+            ready() && imp::input::type_text(text)
+        }
+        PasteResult::Failed => false,
+    }
 }
 
-pub fn paste(text: &str) -> PasteResult {
-    imp::clipboard::paste(text)
-}
-
-pub fn undo() -> bool {
+pub fn undo(target: &Destination) -> bool {
+    if !still_focused(target) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if linux::wayland() {
+        return linux::remote::undo(target);
+    }
     imp::clipboard::undo()
 }
 

@@ -25,7 +25,7 @@ fn on_pressed(handle: &AppHandle, window: Option<WindowId>) {
     } else if own_window::in_front(handle) {
         Some(Target::Yap)
     } else {
-        platform::focused_destination().map(Target::App)
+        window.and_then(WindowId::destination).map(Target::App)
     };
     let verifier = Arc::clone(handle.state::<Arc<Mutex<FieldWatch>>>().inner());
     if let Err(error) = begin_recording(

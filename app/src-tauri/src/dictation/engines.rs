@@ -13,7 +13,9 @@ use crate::platform;
 
 /// Builds a speech engine. The app loads real ones; tests put in fakes.
 pub type Loader = Box<
-    dyn Fn(&SpeechConfig, Option<&str>) -> Result<Box<dyn SpeechProvider>, String> + Send + Sync,
+    dyn Fn(&SpeechConfig, Option<&str>, Option<&str>) -> Result<Box<dyn SpeechProvider>, String>
+        + Send
+        + Sync,
 >;
 
 type LoadedEngine = (SpeechConfig, Option<String>, Box<dyn SpeechProvider>);
@@ -32,8 +34,8 @@ impl Engines {
     }
 
     pub fn system() -> Self {
-        Self::new(Box::new(|speech, language| {
-            let lookup = YapCredentials(platform::credential_store());
+        Self::new(Box::new(|speech, language, env| {
+            let lookup = YapCredentials::new(platform::credential_store(), speech, env);
             speech::load_provider(speech, language, &lookup).map_err(|error| error.to_string())
         }))
     }
@@ -45,9 +47,10 @@ impl Engines {
         &self,
         speech: &SpeechConfig,
         language: &Option<String>,
+        env: Option<&str>,
     ) -> Result<Box<dyn SpeechProvider>, String> {
         if !matches!(speech, SpeechConfig::Local { .. }) {
-            return (self.load)(speech, language.as_deref());
+            return (self.load)(speech, language.as_deref(), env);
         }
         let mut cache = self.local.lock().map_err(|error| error.to_string())?;
         match cache.take() {
@@ -59,7 +62,7 @@ impl Engines {
             other => {
                 // Free the previous model before loading another one.
                 drop(other);
-                (self.load)(speech, language.as_deref())
+                (self.load)(speech, language.as_deref(), None)
             }
         }
     }
@@ -100,7 +103,7 @@ pub fn preload(app: &AppHandle, settings: &Settings) {
             engines.unload();
             return;
         }
-        if let Ok(engine) = engines.take(&speech, &language) {
+        if let Ok(engine) = engines.take(&speech, &language, None) {
             engines.keep(&speech, language, engine);
         }
     });

@@ -1,6 +1,6 @@
 # Yap
 
-Hold a key, talk, let go. Your words show up wherever your cursor is: an email, Slack, a doc, your code editor, a search box. That's Yap.
+Hold a key, talk, let go. Yap puts your words in the text field you're using, whether you're writing an email, replying in Slack or working in your code editor.
 
 Out of the many tools that are made for productivity, voice typing has been one that has stuck with me in my workflow. However, most options want an account, a subscription and your audio on their servers.
 
@@ -14,22 +14,24 @@ What you say can be private: messages, notes, work you can't share. So Yap leave
 - **Your own server.** Running Whisper on a box at home? Your audio stays on your network.
 - **A cloud provider, if you want one.** Use your own API key with a service you already trust. Yap only sends audio there when you've picked it.
 
-Either way, Yap only listens while you're dictating, and it doesn't keep recordings. Your dictation history only covers today and stays on your computer, and API keys live in Windows Credential Manager or the macOS Keychain, not in a settings file.
+Yap doesn't keep recordings. Today's dictation history stays on your computer. Yap stores saved API keys in Windows Credential Manager, the macOS Keychain or a Linux Secret Service keyring.
 
-And to be clear: I have no interest in tracking what you say. There's no analytics, no telemetry, no account. The only time Yap goes online is to download a model you asked for or to reach the cloud provider you picked. Your data is yours, and honestly, I don't want to hear about your bad ideas :)
+There's no analytics, no telemetry and no account. Once you've downloaded a local model, you can dictate offline. If the model fails, Yap won't send your audio to a server as a fallback.
+
+**Automatic updates** are on by default. Yap checks GitHub shortly after startup and once a day while running. It downloads available updates in the background and installs them when you quit. To stop these checks, turn off **Install updates automatically** in Settings.
 
 ## What's good about it
 
-- **Works in any app.** If you can type there, you can talk there.
+- **Dictate into other apps.** Keep the same text field focused until your words appear. [Wayland](#linux) has additional requirements.
 - **Lots of models to choose from.** Parakeet, Whisper, Moonshine and Nemotron, from tiny and fast to big and accurate.
 - **Live text.** With a streaming model, your words show up while you're still talking.
-- **Optional clean-up.** A small model on your computer can strip out the "um"s and false starts, fix punctuation and turn spoken lists into bullet points.
+- **Optional clean-up on Windows.** A small model on your computer can strip out the "um"s and false starts, fix punctuation and turn spoken lists into bullet points.
 
 ## How to use it
 
 1. Hold **Ctrl + Space** and talk.
-2. Let go. Yap types what you said where your cursor is.
-3. Didn't mean it? Press **Esc** while you're recording to toss it, or hit **Undo** on the little overlay after it's inserted.
+2. Let go and keep the field focused while Yap inserts your words.
+3. To cancel while recording, press **Esc** or use the recording bar. On Wayland, use the bar. After insertion, **Undo** is briefly available on the overlay.
 
 For longer stuff, tap **Ctrl + Shift + Space** to start and tap it again when you're done (up to 5 minutes). Don't like those keys? Change them in Settings.
 
@@ -61,18 +63,18 @@ Already paying for a speech API? Add your key in Settings. Your audio goes to th
 
 If you run Whisper or another speech model on a home server or GPU box, drop its URL into Settings. Anything that speaks the OpenAI transcription format (`/v1/audio/transcriptions`) works, with an optional auth token.
 
-## Clean-up
+Yap saves a token for each server URL and a key for each custom API base URL. After switching URLs, check the saved credential for that address. Changing the server URL also clears the environment-variable fallback from older settings. Save a token for the new address if it needs one. **Test connection** sends one second of silence to the selected server or provider.
+
+## Clean-up on Windows
 
 Off by default. Download one of the clean-up models in Settings and flip it on: S1-mini by Superwhisper (484 MB, English, the default), Utter dictation cleanup (1.4 GB, English and Hindi) or Dictation Cleanup Qwen3.5 4B (2.8 GB, English). With S1-mini you can also pick a style from casual to formal, and turn bulleted lists or email layout on or off. It runs entirely on your computer and only tidies up your words. It won't answer questions or add anything. If it ever fails or takes too long, Yap just inserts what you actually said.
 
 ## What you need
 
-- Windows 10 or 11 (64-bit), or macOS 11.3 or later (Apple Silicon or Intel)
+- Windows 10 or 11 (64-bit), macOS 11.3 or later (Apple Silicon or Intel), or x86-64 Linux (AppImage built on Ubuntu 22.04, see [Linux](#linux) for session requirements)
 - A microphone
-- For Whisper models, a processor with AVX2 (most Intel and AMD processors from 2013 on; some budget Pentium and Celeron chips don't have it).
+- For Whisper on x86-64, a processor with AVX2, FMA and F16C.
 - For on-device models, some disk space for the model you pick. Parakeet and the smaller Whisper models run fine on a normal laptop CPU.
-
-Linux is on the way.
 
 ## Install
 
@@ -88,27 +90,69 @@ Grab the latest `Yap_x.y.z_aarch64.dmg` (Apple Silicon) or `Yap_x.y.z_x64.dmg` (
 
 Yap needs the Accessibility permission to hear your talk keys and type into other apps. Turn Yap on in **System Settings › Privacy & Security › Accessibility**.
 
+### Linux
+
+Look for `Yap_x.y.z_amd64.AppImage` in the [release assets](https://github.com/codyrowland/yap/releases). If the release includes it, download it, make it executable with `chmod +x Yap_x.y.z_amd64.AppImage` and run `./Yap_x.y.z_amd64.AppImage`. Replace `x.y.z` with the downloaded version. Keep the file somewhere you can write to so Yap can update it in place.
+
+- **X11** supports typing and pasting. If your desktop offers an Xorg session, try it when Wayland permissions or field checks prevent dictation.
+- **Wayland** targets GNOME 48 or later. KDE Plasma 6 remains unverified. During setup, allow the talk keys, remote keyboard interaction and clipboard access. Yap uses paste for other apps even when you select typing. Use the recording bar to cancel.
+
+**If Wayland won't paste**, click back into an editable field before pressing the talk key. Keep it focused through any permission prompts. Yap checks the original window and field through Linux accessibility services (AT-SPI) before pasting or undoing. It skips the action if it can't confirm the target or detects a password field. Some apps don't expose enough accessibility information.
+
+On Wayland, Yap temporarily puts the transcript on the clipboard. It waits for ownership confirmation before sending the paste shortcut and attempts to restore your previous clipboard only while it still owns it. Clipboard history tools may retain the transcript.
+
+If Yap reports that the original field lost focus even though you stayed in the same field, the clipboard check may have failed. Try copying a short piece of plain text first. Yap allows up to 64 clipboard formats and 16 MiB total, with two seconds to read them all. Each write also has a two-second deadline.
+
+Open Settings and History from the tray icon. GNOME needs the AppIndicator extension for tray icons. Saving keys requires a Secret Service keyring such as GNOME Keyring or a compatible KWallet setup. Muting speakers while you dictate requires `pactl`.
+
 ### First run
 
 The first time you open it, a quick setup checks your mic, has you pick an engine and talk keys, and lets you try it out.
 
+## Embed speech recognition in another app
+
+[Yap Core](crates/yap-core/README.md) is the Rust library behind Yap. Supply audio from your own app and get back a transcript or live partial results. You can choose which engines to include and run it without the desktop interface.
+
 ## Build it yourself
 
-You'll need Rust (1.88 or newer), the Visual Studio C++ build tools and CMake.
+Use Rust 1.88 or newer, CMake, a C++ toolchain and libclang. The desktop and [Yap Core](crates/yap-core/README.md) have separate Cargo manifests and lockfiles. Run the following commands from the repository root. The bundle configuration expects native libraries under `app/src-tauri/target/release`, so use the default Cargo target directory for packaging.
 
-```
-cd app/src-tauri
-cargo run
-```
+### Windows builds and tests
 
-To build the installer, install the Tauri CLI once and run the build script:
+Install the Visual Studio C++ build tools. In PowerShell, run
 
-```
-cargo install tauri-cli --version "^2" --locked
+```powershell
+cargo install tauri-cli --version 2.12.4 --locked
 powershell -ExecutionPolicy Bypass -File app/src-tauri/windows/build-installer.ps1
 ```
 
-The installer ends up in `app/src-tauri/target/release/bundle/nsis/`.
+The unsigned installer goes to `app/src-tauri/target/release/bundle/nsis/`. To test or run the desktop app without a previous release build, open a separate PowerShell session at the repository root. Disable bundle resources for that session only.
+
+```powershell
+cd app/src-tauri
+$env:TAURI_CONFIG = '{"bundle":{"resources":[]}}'
+cargo test --locked --target-dir target
+cargo run --locked --target-dir target
+```
+
+### macOS and Linux builds
+
+On macOS, install Xcode Command Line Tools and build on the architecture you want to run. On Ubuntu 22.04, install the dependencies used by the Linux build first.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev libdbus-1-dev cmake clang
+```
+
+Then on either platform, run
+
+```sh
+cargo install tauri-cli --version 2.12.4 --locked
+cd app/src-tauri
+cargo tauri build -- --locked
+```
+
+Look under `target/release/bundle/` for `macos/` and `dmg/` on macOS or `appimage/` on Linux. The [release workflow](.github/workflows/build.yml) handles signing and updater artifacts. See the [Linux test checklist](docs/linux-testing.md) for checks that need a real desktop session.
 
 ## Where it's at
 

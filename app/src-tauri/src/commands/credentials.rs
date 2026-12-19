@@ -72,12 +72,15 @@ pub async fn test_connection(
                 SpeechConfig::OpenAiCompatible {
                     model_id: settings.remote_model.clone(),
                     endpoint: settings.remote_endpoint.clone(),
-                    api_key_env: settings.remote_api_key_env.clone(),
                 }
             }
             _ => return Err("Unknown engine".to_owned()),
         };
-        let lookup = YapCredentials(credentials());
+        let lookup = YapCredentials::new(
+            credentials(),
+            &config,
+            settings.remote_api_key_env.as_deref(),
+        );
         speech::check_connection(&config, &lookup)
             .map(|elapsed| elapsed.as_millis() as u64)
             .map_err(|error| error.to_string())

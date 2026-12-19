@@ -27,22 +27,12 @@ impl OpenAiCompatible {
     pub(super) fn new(
         model_id: String,
         endpoint: &str,
-        api_key_env: Option<&str>,
         language: Option<&str>,
         credentials: &dyn CredentialLookup,
     ) -> Result<Self> {
         let api_key = credentials
             .lookup(&credentials::remote_key(endpoint)?)?
-            .or_else(|| api_key_env.and_then(|name| std::env::var(name).ok()))
             .filter(|value| !value.trim().is_empty());
-        if api_key.is_none()
-            && let Some(name) = api_key_env
-        {
-            return Err(SpeechError::InvalidCredentials(format!(
-                "Save an API key or set the {name} environment variable"
-            )));
-        }
-
         Self::with_key(model_id, endpoint, api_key, language)
     }
 
@@ -261,7 +251,7 @@ mod tests {
     }
 
     fn with_endpoint(endpoint: &str, language: Option<&str>) -> Result<OpenAiCompatible> {
-        OpenAiCompatible::new("whisper-1".into(), endpoint, None, language, &NoCredentials)
+        OpenAiCompatible::new("whisper-1".into(), endpoint, language, &NoCredentials)
     }
 
     #[test]
@@ -277,17 +267,11 @@ mod tests {
     #[test]
     fn rejects_invalid_endpoints_and_missing_model() {
         assert!(matches!(
-            OpenAiCompatible::new(
-                "model".into(),
-                "file:///tmp/audio",
-                None,
-                None,
-                &NoCredentials
-            ),
+            OpenAiCompatible::new("model".into(), "file:///tmp/audio", None, &NoCredentials),
             Err(SpeechError::InvalidConfig(_))
         ));
         assert!(matches!(
-            OpenAiCompatible::new("".into(), "https://example.com", None, None, &NoCredentials),
+            OpenAiCompatible::new("".into(), "https://example.com", None, &NoCredentials),
             Err(SpeechError::InvalidConfig(_))
         ));
     }

@@ -377,7 +377,7 @@ pub async fn overlay_undo(
                     ));
                     return false;
                 }
-                platform::undo()
+                platform::undo(&destination)
             }
             None => false,
         })

@@ -56,7 +56,7 @@ pub(super) fn start(
                 .is_ok_and(|session| session.coordinator.is_active(id) && session.capture.is_some())
         };
         let engines = app.state::<Engines>();
-        let Ok(mut engine) = engines.take(&speech, &language) else {
+        let Ok(mut engine) = engines.take(&speech, &language, None) else {
             return;
         };
         let session = engine.start_live();

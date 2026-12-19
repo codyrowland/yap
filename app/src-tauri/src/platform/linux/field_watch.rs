@@ -6,44 +6,51 @@ use dbus::channel::Channel;
 use dbus::message::MatchRule;
 
 use super::input::{Destination, focused_destination};
+use super::wayland_state::{FieldId, Focus, FocusState, ROLE_PASSWORD_TEXT, ROLE_TERMINAL};
 
 const CALL_TIMEOUT: Duration = Duration::from_millis(500);
-const ROLE_PASSWORD_TEXT: u32 = 40;
-const ROLE_TERMINAL: u32 = 60;
+const STATE_ACTIVE: u32 = 1;
 const STATE_EDITABLE: u32 = 7;
+const STATE_FOCUSED: u32 = 12;
 const WINDOW_ROLES: [u32; 5] = [2, 16, 19, 23, 69];
 
-#[derive(Clone, Debug, PartialEq)]
-struct Focus {
-    pid: Option<u32>,
-    element: (String, String),
-    role: u32,
-    editable: bool,
-}
-
-type Shared = Arc<Mutex<Option<Focus>>>;
-
-#[derive(Clone)]
-pub(super) struct ActiveWindow {
-    pub(super) pid: Option<u32>,
-    pub(super) frame: String,
-}
-
+type Shared = Arc<Mutex<FocusState>>;
 static LATEST: OnceLock<Shared> = OnceLock::new();
-static ACTIVE: Mutex<Option<ActiveWindow>> = Mutex::new(None);
 
-pub(super) fn active_window() -> Option<ActiveWindow> {
-    ACTIVE.lock().ok()?.clone()
+pub(super) fn current_field() -> Option<FieldId> {
+    LATEST.get()?.lock().ok()?.field()
 }
 
-pub(super) fn terminal_focused() -> bool {
-    let Some(active) = active_window() else {
+// The event cache can lag behind a portal prompt or a disappearing app.
+// Ask both objects directly before sending keyboard input.
+pub(super) fn verify(target: &Destination) -> bool {
+    let (Some(field), Ok(bus)) = (current_field(), accessibility_bus()) else {
         return false;
     };
-    LATEST
-        .get()
-        .and_then(|latest| latest.lock().ok()?.clone())
-        .is_some_and(|focus| focus.pid == active.pid && focus.role == ROLE_TERMINAL)
+    let states = |(sender, path): &(String, String)| {
+        bus.with_proxy(sender.as_str(), path.as_str(), CALL_TIMEOUT)
+            .method_call::<(Vec<u32>,), _, _, _>("org.a11y.atspi.Accessible", "GetState", ())
+            .ok()
+            .and_then(|(states,)| states.first().copied())
+            .unwrap_or_default()
+    };
+    let role = bus
+        .with_proxy(
+            field.element.0.as_str(),
+            field.element.1.as_str(),
+            CALL_TIMEOUT,
+        )
+        .method_call::<(u32,), _, _, _>("org.a11y.atspi.Accessible", "GetRole", ())
+        .map_or(0, |(role,)| role);
+    let active = states(&field.frame);
+    let focused = states(&field.element);
+    active & (1 << STATE_ACTIVE) != 0
+        && focused & (1 << STATE_FOCUSED) != 0
+        && !matches!(role, 0 | ROLE_PASSWORD_TEXT)
+        && (role == ROLE_TERMINAL) == field.terminal
+        && (field.terminal || focused & (1 << STATE_EDITABLE) != 0)
+        && current_field().as_ref() == Some(&field)
+        && target.safe_to_insert(focused_destination().as_ref())
 }
 
 pub struct FieldWatch {
@@ -129,20 +136,20 @@ fn listen(focus: Shared) -> Result<(), String> {
             ) else {
                 return true;
             };
-            if kind == "focused" && gained == 1 {
-                let current = describe(bus, &sender, &path);
-                if let Ok(mut focus) = focus.lock() {
-                    *focus = Some(current);
-                }
-            } else if kind == "active" && gained == 1 {
-                let window = describe(bus, &sender, &path);
-                if WINDOW_ROLES.contains(&window.role)
-                    && let Ok(mut active) = ACTIVE.lock()
-                {
-                    *active = Some(ActiveWindow {
-                        pid: window.pid,
-                        frame: format!("{sender}{path}"),
-                    });
+            if kind == "focused" || kind == "active" {
+                if gained == 0 {
+                    if let Ok(mut state) = focus.lock() {
+                        state.lost(&kind, &sender, &path);
+                    }
+                } else if gained == 1 {
+                    let current = describe(bus, &sender, &path);
+                    if let Ok(mut state) = focus.lock() {
+                        if kind == "focused" {
+                            state.focus = Some(current);
+                        } else if WINDOW_ROLES.contains(&current.role) {
+                            state.active = Some(current);
+                        }
+                    }
                 }
             }
             true
@@ -182,11 +189,14 @@ fn check_field(
 
 impl FieldWatch {
     pub fn start() -> Self {
-        let focus: Shared = Arc::new(Mutex::new(None));
+        let focus: Shared = Arc::new(Mutex::new(FocusState::default()));
         let _ = LATEST.set(Arc::clone(&focus));
         let listener = Arc::clone(&focus);
         std::thread::spawn(move || {
-            if let Err(why) = listen(listener) {
+            if let Err(why) = listen(Arc::clone(&listener)) {
+                if let Ok(mut state) = listener.lock() {
+                    *state = FocusState::default();
+                }
                 crate::logfile::write(&format!("field checks: AT-SPI unavailable: {why}"));
             }
         });
@@ -197,7 +207,7 @@ impl FieldWatch {
     }
 
     fn current(&self) -> Option<Focus> {
-        self.focus.lock().ok().and_then(|focus| focus.clone())
+        self.focus.lock().ok()?.focus.clone()
     }
 
     pub fn capture(&self, id: u64, target: Option<Destination>) {

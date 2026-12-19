@@ -87,6 +87,36 @@ pub fn load(app: &AppHandle) -> Result<Settings, String> {
     Ok(settings)
 }
 
+// Only settings imported from disk may introduce an environment fallback.
+// A stale settings window must never reattach it after an endpoint change.
+fn restrict_legacy_token(current: &Settings, next: &mut Settings) {
+    if current.remote_endpoint.is_empty()
+        || current.remote_endpoint != next.remote_endpoint
+        || current.remote_api_key_env != next.remote_api_key_env
+    {
+        next.remote_api_key_env = None;
+    }
+}
+
+#[test]
+fn changing_endpoint_revokes_legacy_token_even_for_stale_saves() {
+    let original = Settings {
+        remote_endpoint: "https://a.example".into(),
+        remote_api_key_env: Some("ASR_TOKEN".into()),
+        ..Settings::default()
+    };
+    let mut next = original.clone();
+    restrict_legacy_token(&original, &mut next);
+    assert_eq!(next.remote_api_key_env, original.remote_api_key_env);
+    next.remote_endpoint = "https://b.example".into();
+    restrict_legacy_token(&original, &mut next);
+    assert_eq!(next.remote_api_key_env, None);
+    let mut stale = original;
+    stale.remote_endpoint.clone_from(&next.remote_endpoint);
+    restrict_legacy_token(&next, &mut stale);
+    assert_eq!(stale.remote_api_key_env, None);
+}
+
 /// Validates, persists and activates new settings. Rejected while dictating;
 /// holding the session lock keeps a dictation from starting meanwhile.
 pub fn apply(
@@ -112,6 +142,7 @@ pub fn apply(
     }
     let shared = app.state::<SharedSettings>();
     let current = shared.get();
+    restrict_legacy_token(&current, &mut next);
     // With no microphone plugged in, other settings can still change; the
     // saved microphone name is kept so it is found again when reconnected.
     let names = audio::microphones().unwrap_or_default();

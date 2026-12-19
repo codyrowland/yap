@@ -35,7 +35,11 @@ pub(super) fn run(
     let engines = app.state::<Engines>();
     let speech = &request.settings.speech;
     let language = request.settings.language.clone();
-    let mut provider = engines.take(speech, &language)?;
+    let mut provider = engines.take(
+        speech,
+        &language,
+        request.settings.remote_api_key_env.as_deref(),
+    )?;
     let result = provider
         .transcribe(&audio.normalized, cancelled)
         .map(|transcript| transcript.text)

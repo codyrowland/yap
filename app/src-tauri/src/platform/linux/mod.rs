@@ -7,15 +7,16 @@ pub mod input;
 pub mod keyboard_hook;
 mod launcher;
 mod portal;
-mod remote;
+pub(super) mod remote;
 mod shortcuts;
 pub mod speakers;
+mod wayland_state;
 pub mod window;
 mod x11;
 
 pub const FILE_MANAGER: &str = "xdg-open";
 
-fn wayland() -> bool {
+pub(super) fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
 }
 

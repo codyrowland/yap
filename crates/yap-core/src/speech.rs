@@ -35,7 +35,6 @@ pub enum SpeechConfig {
     OpenAiCompatible {
         model_id: String,
         endpoint: String,
-        api_key_env: Option<String>,
     },
     Cloud {
         provider: String,
@@ -184,17 +183,14 @@ pub fn load_provider(
 ) -> Result<Box<dyn SpeechProvider>> {
     match config {
         SpeechConfig::Local { .. } => load_local_config(config, language),
-        SpeechConfig::OpenAiCompatible {
-            model_id,
-            endpoint,
-            api_key_env,
-        } => Ok(Box::new(openai_compatible::OpenAiCompatible::new(
-            model_id.clone(),
-            endpoint,
-            api_key_env.as_deref(),
-            language,
-            credentials,
-        )?)),
+        SpeechConfig::OpenAiCompatible { model_id, endpoint } => {
+            Ok(Box::new(openai_compatible::OpenAiCompatible::new(
+                model_id.clone(),
+                endpoint,
+                language,
+                credentials,
+            )?))
+        }
         SpeechConfig::Cloud {
             provider,
             model_id,
@@ -217,17 +213,9 @@ pub fn check_connection(
     credentials: &dyn CredentialLookup,
 ) -> Result<Duration> {
     let provider = match config {
-        SpeechConfig::OpenAiCompatible {
-            model_id,
-            endpoint,
-            api_key_env,
-        } => openai_compatible::OpenAiCompatible::new(
-            model_id.clone(),
-            endpoint,
-            api_key_env.as_deref(),
-            None,
-            credentials,
-        )?,
+        SpeechConfig::OpenAiCompatible { model_id, endpoint } => {
+            openai_compatible::OpenAiCompatible::new(model_id.clone(), endpoint, None, credentials)?
+        }
         SpeechConfig::Cloud {
             provider,
             model_id,
@@ -298,7 +286,6 @@ mod tests {
                 &SpeechConfig::OpenAiCompatible {
                     model_id: "test".to_owned(),
                     endpoint: "not a URL".to_owned(),
-                    api_key_env: None,
                 },
                 None,
                 &NoCredentials
