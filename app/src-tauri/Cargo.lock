@@ -5611,7 +5611,6 @@ dependencies = [
 name = "yap-app"
 version = "0.2.7"
 dependencies = [
- "bzip2 0.6.1",
  "chrono",
  "cpal",
  "dbus",
@@ -5627,15 +5626,28 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "sherpa-onnx",
- "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
- "whisper-rs",
  "windows 0.61.3",
  "windows-sys 0.61.2",
  "x11-dl",
+ "yap-core",
+ "zip 2.6.1",
+]
+
+[[package]]
+name = "yap-core"
+version = "0.1.0"
+dependencies = [
+ "bzip2 0.6.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sherpa-onnx",
+ "tar",
+ "whisper-rs",
  "zip 2.6.1",
 ]
 

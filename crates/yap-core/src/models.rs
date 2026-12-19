@@ -6,13 +6,19 @@
 //!   named after the model id. Only the files the recognizer needs are
 //!   extracted (see [`required_files`]).
 //!
-//! Downloading itself is in [`crate::download`].
+//! Downloading itself is enabled by the downloads feature.
 
-use std::fs::{self, File};
+use std::fs;
+#[cfg(feature = "downloads")]
+use std::fs::File;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "downloads")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "downloads")]
 use crate::download;
+
+pub(crate) const COMPLETE_MARKER: &str = ".yap-complete";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,6 +33,14 @@ pub enum Family {
 }
 
 impl Family {
+    /// Whether this build includes the runtime for this family.
+    pub fn available(self) -> bool {
+        match self {
+            Self::Whisper => cfg!(feature = "local-whisper"),
+            _ => cfg!(feature = "local-sherpa"),
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Family::Whisper => "Whisper",
@@ -238,6 +252,7 @@ pub fn path(model: &Model, directory: &Path) -> PathBuf {
     }
 }
 
+#[cfg(feature = "downloads")]
 fn url(model: &Model) -> String {
     if model.family.archived() {
         format!(
@@ -255,7 +270,7 @@ fn url(model: &Model) -> String {
 pub fn installed(model: &Model, directory: &Path) -> bool {
     let path = path(model, directory);
     if model.family.archived() {
-        download::unpacked(&path)
+        path.join(COMPLETE_MARKER).is_file()
             && required_files(model.family)
                 .iter()
                 .all(|file| path.join(file).is_file())
@@ -282,6 +297,7 @@ pub fn remove(model: &Model, directory: &Path) -> Result<(), String> {
 
 /// Downloads, verifies and (for Parakeet) unpacks a model. `progress` gets
 /// the number of bytes downloaded so far.
+#[cfg(feature = "downloads")]
 pub fn download(
     model: &Model,
     directory: &Path,
@@ -337,7 +353,9 @@ pub fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::{COMPLETE_MARKER, staging_dir, unpack_tar_bz2};
+    #[cfg(feature = "downloads")]
+    use crate::download::{staging_dir, unpack_tar_bz2};
+    #[cfg(feature = "downloads")]
     use std::io::Write;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -391,6 +409,7 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(feature = "downloads")]
     fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
         for (name, data) in entries {
@@ -408,6 +427,7 @@ mod tests {
         compressed
     }
 
+    #[cfg(feature = "downloads")]
     #[test]
     fn unpacks_only_the_needed_parakeet_files() {
         let directory = temp_dir("unpack");
@@ -441,6 +461,7 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(feature = "downloads")]
     #[test]
     fn unpacks_moonshine_v2_files() {
         let directory = temp_dir("moonshine");
@@ -480,6 +501,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "downloads")]
     #[test]
     fn incomplete_parakeet_archive_leaves_nothing_installed() {
         let directory = temp_dir("incomplete");

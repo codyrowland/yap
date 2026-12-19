@@ -1,0 +1,23 @@
+[package]
+name = "yap-core"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []
+local-whisper = ["dep:whisper-rs"]
+whisper-cuda = ["local-whisper", "whisper-rs/cuda"]
+local-sherpa = ["dep:sherpa-onnx"]
+remote = ["dep:reqwest", "reqwest/multipart", "dep:serde_json"]
+downloads = ["dep:reqwest", "dep:sha2", "dep:tar", "dep:bzip2", "dep:zip"]
+
+[dependencies]
+bzip2 = { version = "=0.6.1", optional = true }
+reqwest = { optional = true, version = "=0.13.5", default-features = false, features = ["blocking", "rustls"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", optional = true }
+sha2 = { version = "=0.10.9", optional = true }
+sherpa-onnx = { version = "=1.13.8", optional = true, default-features = false, features = ["shared"] }
+tar = { optional = true, version = "=0.4.46", default-features = false }
+whisper-rs = { version = "=0.16.0", optional = true }
+zip = { optional = true, version = "=2.6.1", default-features = false, features = ["deflate"] }

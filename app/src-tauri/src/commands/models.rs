@@ -23,13 +23,6 @@ pub(super) struct LocalModel {
     available: bool,
 }
 
-fn family_available(family: Family) -> bool {
-    match family {
-        Family::Whisper => cfg!(feature = "local-whisper"),
-        Family::Parakeet | Family::Moonshine | Family::Nemotron => cfg!(feature = "local-sherpa"),
-    }
-}
-
 pub(super) fn local_models(app: &AppHandle) -> Result<Vec<LocalModel>, String> {
     let directory = config::models_path(app)?;
     Ok(models::MODELS
@@ -45,7 +38,7 @@ pub(super) fn local_models(app: &AppHandle) -> Result<Vec<LocalModel>, String> {
                     .to_string_lossy()
                     .into_owned()
             }),
-            available: family_available(model.family),
+            available: model.family.available(),
         })
         .collect())
 }
@@ -79,7 +72,7 @@ pub fn download_model(
     downloads: State<'_, ModelDownloadState>,
 ) -> Result<(), String> {
     let model = models::model(&id).ok_or("Unknown model")?;
-    if !family_available(model.family) {
+    if !model.family.available() {
         return Err("This model's engine is not included in this build".to_owned());
     }
 

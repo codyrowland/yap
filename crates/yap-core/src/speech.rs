@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
+#[cfg(feature = "remote")]
 use crate::credential_store::CredentialStore;
 
 pub mod cloud;
+#[cfg(feature = "remote")]
 pub mod openai_compatible;
 #[cfg(feature = "local-sherpa")]
 pub mod sherpa;
@@ -37,6 +39,32 @@ pub enum SpeechConfig {
 }
 
 impl SpeechConfig {
+    /// Select a runtime from the catalog path, treating custom files as Whisper.
+    pub fn local(artifact: PathBuf) -> Self {
+        use crate::models::Family;
+        let model = crate::models::for_path(&artifact);
+        let model_id = model.map_or_else(
+            || {
+                artifact
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "unselected".to_owned())
+            },
+            |model| model.id.to_owned(),
+        );
+        let adapter = match model.map(|model| model.family) {
+            Some(Family::Parakeet | Family::Moonshine) => SHERPA_OFFLINE,
+            Some(Family::Nemotron) => SHERPA_STREAMING,
+            // Unknown files are treated as whisper.cpp models, as before.
+            Some(Family::Whisper) | None => WHISPER_CPP,
+        };
+        Self::Local {
+            adapter: adapter.to_owned(),
+            model_id,
+            artifact,
+        }
+    }
+
     /// True for on-device engines that decode while recording.
     pub fn streams(&self) -> bool {
         matches!(self, SpeechConfig::Local { adapter, .. } if adapter == SHERPA_STREAMING)
@@ -74,7 +102,9 @@ pub struct Transcript {
     pub model_id: String,
 }
 
+/// A reusable, blocking speech recognizer. Run it outside the UI or async executor.
 pub trait SpeechProvider: Send {
+    /// Supply mono 16 kHz PCM in [-1, 1]. Cancellation is cooperative.
     fn transcribe(
         &mut self,
         samples_16k_mono: &[f32],
@@ -95,12 +125,21 @@ pub trait LiveSession: Send {
     fn finish(self: Box<Self>) -> String;
 }
 
-/// `language` is an ISO-639-1 code, or `None` to let the engine detect it.
-pub fn load_provider(
+/// Load a local model once and reuse the provider for successive recordings.
+/// Pass an ISO-639-1 language code or None for automatic detection.
+pub fn load_local(
+    artifact: impl Into<PathBuf>,
+    language: Option<&str>,
+) -> Result<Box<dyn SpeechProvider>, String> {
+    load_local_config(&SpeechConfig::local(artifact.into()), language)
+}
+
+fn load_local_config(
     config: &SpeechConfig,
     language: Option<&str>,
-    credentials: &dyn CredentialStore,
 ) -> Result<Box<dyn SpeechProvider>, String> {
+    #[cfg(not(any(feature = "local-whisper", feature = "local-sherpa")))]
+    let _ = language;
     match config {
         #[cfg(feature = "local-whisper")]
         SpeechConfig::Local {
@@ -140,6 +179,19 @@ pub fn load_provider(
         SpeechConfig::Local { .. } => {
             Err("Selected on-device engine is not included in this build".to_owned())
         }
+        _ => Err("Expected an on-device model".to_owned()),
+    }
+}
+
+#[cfg(feature = "remote")]
+/// `language` is an ISO-639-1 code, or `None` to let the engine detect it.
+pub fn load_provider(
+    config: &SpeechConfig,
+    language: Option<&str>,
+    credentials: &dyn CredentialStore,
+) -> Result<Box<dyn SpeechProvider>, String> {
+    match config {
+        SpeechConfig::Local { .. } => load_local_config(config, language),
         SpeechConfig::OpenAiCompatible {
             model_id,
             endpoint,
@@ -172,8 +224,10 @@ mod tests {
 
     struct FakeSpeech;
 
+    #[cfg(feature = "remote")]
     struct NoCredentials;
 
+    #[cfg(feature = "remote")]
     impl CredentialStore for NoCredentials {
         fn read(&self, _: &str) -> Result<Option<String>, String> {
             Ok(None)
@@ -201,6 +255,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn unsupported_adapter_never_falls_back_to_another_location() {
         let config = SpeechConfig::Local {

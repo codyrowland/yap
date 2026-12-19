@@ -10,9 +10,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-/// Written last into an unpacked folder; its presence means the unpack
-/// finished.
-pub const COMPLETE_MARKER: &str = ".yap-complete";
+use crate::models::COMPLETE_MARKER;
 
 pub fn unpacked(folder: &Path) -> bool {
     folder.join(COMPLETE_MARKER).is_file()

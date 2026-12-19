@@ -11,8 +11,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::Family;
-use crate::speech::{self, SpeechConfig, cloud};
+use crate::speech::{SpeechConfig, cloud};
 
 pub const CURRENT_VERSION: u32 = 7;
 pub const DEFAULT_HOLD_KEY: &str = "Control+Space";
@@ -169,27 +168,7 @@ impl Settings {
                 if artifact.as_os_str().is_empty() {
                     return Err("Select an on-device model before dictating".to_owned());
                 }
-                let model = crate::models::for_path(&artifact);
-                let model_id = model.map_or_else(
-                    || {
-                        artifact
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "unselected".to_owned())
-                    },
-                    |model| model.id.to_owned(),
-                );
-                let adapter = match model.map(|model| model.family) {
-                    Some(Family::Parakeet | Family::Moonshine) => speech::SHERPA_OFFLINE,
-                    Some(Family::Nemotron) => speech::SHERPA_STREAMING,
-                    // Unknown files are treated as whisper.cpp models, as before.
-                    Some(Family::Whisper) | None => speech::WHISPER_CPP,
-                };
-                Ok(SpeechConfig::Local {
-                    adapter: adapter.to_owned(),
-                    model_id,
-                    artifact,
-                })
+                Ok(SpeechConfig::local(artifact))
             }
             Engine::Cloud => Ok(SpeechConfig::Cloud {
                 provider: self.cloud_provider.clone(),

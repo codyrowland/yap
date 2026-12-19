@@ -1,0 +1,27 @@
+name: Yap Core
+
+on:
+  pull_request:
+    paths:
+      - "crates/yap-core/**"
+      - ".github/workflows/core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/yap-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo test --locked --features remote,downloads
+      - name: Check portable API for ARM64 Android and iOS
+        run: |
+          rustup target add aarch64-linux-android aarch64-apple-ios
+          cargo check --locked --lib --target aarch64-linux-android --target aarch64-apple-ios

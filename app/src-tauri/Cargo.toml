@@ -9,11 +9,9 @@ tauri-build = { version = "=2.7.2", features = [] }
 
 [features]
 default = ["local-whisper", "local-sherpa"]
-local-whisper = ["dep:whisper-rs"]
-# Parakeet (and later Moonshine/Nemotron) through sherpa-onnx. Links the
-# prebuilt sherpa-onnx DLLs, which its build script downloads from GitHub and
-# copies next to the executable.
-local-sherpa = ["dep:sherpa-onnx"]
+local-whisper = ["yap-core/local-whisper"]
+whisper-cuda = ["local-whisper", "yap-core/whisper-cuda"]
+local-sherpa = ["yap-core/local-sherpa"]
 input-test = []
 
 [[bin]]
@@ -31,18 +29,17 @@ path = "src/bin/input_harness.rs"
 required-features = ["input-test"]
 
 [dependencies]
-bzip2 = "=0.6.1"
+yap-core = { path = "../../crates/yap-core", features = ["downloads", "remote"] }
 chrono = "=0.4.45"
 cpal = "=0.16.0"
-reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "multipart", "rustls"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-sherpa-onnx = { version = "=1.13.8", optional = true, default-features = false, features = ["shared"] }
-tar = { version = "=0.4.46", default-features = false }
 tauri = { version = "=2.12.3", features = ["tray-icon"] }
 tauri-plugin-updater = "=2.14.1"
-whisper-rs = { version = "=0.16.0", optional = true }
+
+[dev-dependencies]
 zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
