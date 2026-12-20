@@ -49,6 +49,7 @@ pub fn shutdown(app: &AppHandle) {
     }
     talk_key_state::finish();
     overlay::hide(app);
+    dictation::shutdown(app);
     assistant::stop();
     commands::update::install_pending_on_quit(app);
     app.exit(0);
@@ -119,6 +120,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::settings::microphones,
             commands::settings::current_settings,
+            commands::settings::acceleration_status,
             commands::settings::save_settings,
             commands::settings::catalog,
             commands::settings::begin_key_capture,
@@ -177,12 +179,13 @@ fn main() {
             ));
             watch_for_sleep();
             let microphone: audio::MicrophoneState = Box::new(audio::SystemMicrophone);
-            let engines = dictation::Engines::system();
+            let engines = dictation::Engines::system(app.path().app_data_dir()?);
             #[cfg(all(debug_assertions, feature = "input-test"))]
             let (settings, microphone, engines) = input_test::fakes(settings, microphone, engines);
             app.manage(microphone);
             app.manage(engines);
             app.manage(dictation::LiveState::default());
+            dictation::start_worker_reaper(app.handle().clone());
             let (hold_key, toggle_key) = (settings.hold_key.clone(), settings.toggle_key.clone());
             dictation::preload(app.handle(), &settings);
             assistant::sync(app.handle(), &settings);

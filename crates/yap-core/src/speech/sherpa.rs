@@ -19,7 +19,7 @@ use sherpa_onnx::{
 };
 
 use super::stream_input::StreamInput;
-use super::{LiveSession, SpeechProvider, Transcript};
+use super::{Acceleration, ExecutionInfo, LiveSession, SpeechProvider, Transcript};
 use crate::models::{self, Family};
 use crate::{Result, SpeechError};
 
@@ -50,10 +50,16 @@ fn file(folder: &Path, name: &str) -> Option<String> {
 pub(super) struct OfflineSherpa {
     recognizer: OfflineRecognizer,
     model_id: String,
+    execution: ExecutionInfo,
 }
 
 impl OfflineSherpa {
-    pub(super) fn load(family: Family, model_id: String, folder: &Path) -> Result<Self> {
+    pub(super) fn load(
+        family: Family,
+        model_id: String,
+        folder: &Path,
+        acceleration: Acceleration,
+    ) -> Result<Self> {
         check_folder(family, folder)?;
         let mut config = OfflineRecognizerConfig::default();
         match family {
@@ -86,9 +92,12 @@ impl OfflineSherpa {
         let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
             SpeechError::Inference(format!("Could not load the {} model", family.name()))
         })?;
+        let note = (acceleration == Acceleration::Gpu)
+            .then(|| format!("{} uses CPU in this build", family.name()));
         Ok(Self {
             recognizer,
             model_id,
+            execution: ExecutionInfo::cpu(true, note),
         })
     }
 }
@@ -124,6 +133,10 @@ impl SpeechProvider for OfflineSherpa {
             model_id: self.model_id.clone(),
         })
     }
+
+    fn execution_info(&self) -> ExecutionInfo {
+        self.execution.clone()
+    }
 }
 
 pub(super) struct StreamingSherpa {
@@ -131,11 +144,17 @@ pub(super) struct StreamingSherpa {
     model_id: String,
     /// Per-stream language for multilingual models ("auto" to detect).
     language: Option<String>,
+    execution: ExecutionInfo,
 }
 
 impl StreamingSherpa {
     /// `language` is only used by models that accept one (Nemotron 3.5).
-    pub(super) fn load(model_id: String, folder: &Path, language: Option<&str>) -> Result<Self> {
+    pub(super) fn load(
+        model_id: String,
+        folder: &Path,
+        language: Option<&str>,
+        acceleration: Acceleration,
+    ) -> Result<Self> {
         check_folder(Family::Nemotron, folder)?;
         let mut config = OnlineRecognizerConfig::default();
         config.model_config.transducer = OnlineTransducerModelConfig {
@@ -152,10 +171,13 @@ impl StreamingSherpa {
             SpeechError::Inference("Could not load the Nemotron model".to_owned())
         })?;
         let multilingual = models::model(&model_id).is_some_and(models::accepts_language);
+        let note = (acceleration == Acceleration::Gpu)
+            .then(|| "Nemotron uses CPU in this build".to_owned());
         Ok(Self {
             recognizer: Arc::new(recognizer),
             language: multilingual.then(|| language.unwrap_or("auto").to_owned()),
             model_id,
+            execution: ExecutionInfo::cpu(true, note),
         })
     }
 
@@ -242,6 +264,10 @@ impl SpeechProvider for StreamingSherpa {
     fn start_live(&mut self) -> Option<Box<dyn LiveSession>> {
         Some(Box::new(self.session()))
     }
+
+    fn execution_info(&self) -> ExecutionInfo {
+        self.execution.clone()
+    }
 }
 
 #[cfg(test)]
@@ -251,18 +277,18 @@ mod tests {
     #[test]
     fn incomplete_folders_are_recoverable_errors() {
         let folder = Path::new("missing-model-folder");
-        let error = OfflineSherpa::load(Family::Parakeet, "p".into(), folder)
+        let error = OfflineSherpa::load(Family::Parakeet, "p".into(), folder, Acceleration::Cpu)
             .err()
             .unwrap();
         assert!(matches!(error, SpeechError::ModelNotFound(_)));
         assert!(error.to_string().contains("encoder.int8.onnx"), "{error}");
-        let error = OfflineSherpa::load(Family::Moonshine, "m".into(), folder)
+        let error = OfflineSherpa::load(Family::Moonshine, "m".into(), folder, Acceleration::Cpu)
             .err()
             .unwrap();
         assert!(matches!(error, SpeechError::ModelNotFound(_)));
         assert!(error.to_string().contains("encoder_model.ort"), "{error}");
         assert!(matches!(
-            StreamingSherpa::load("n".into(), folder, None),
+            StreamingSherpa::load("n".into(), folder, None, Acceleration::Cpu),
             Err(SpeechError::ModelNotFound(_))
         ));
     }
@@ -281,7 +307,8 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         for id in ["parakeet-tdt-0.6b-v3", "moonshine-tiny-en"] {
             let family = models::model(id).unwrap().family;
-            let mut engine = OfflineSherpa::load(family, id.into(), &root.join(id)).unwrap();
+            let mut engine =
+                OfflineSherpa::load(family, id.into(), &root.join(id), Acceleration::Cpu).unwrap();
             assert!(
                 !engine
                     .transcribe(&samples, &cancelled)
@@ -294,6 +321,7 @@ mod tests {
             "nemotron-streaming-en-0.6b".into(),
             &root.join("nemotron-streaming-en-0.6b"),
             None,
+            Acceleration::Cpu,
         )
         .unwrap();
         let mut live = engine.start_live().unwrap();

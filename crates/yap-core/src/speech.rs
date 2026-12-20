@@ -17,8 +17,48 @@ mod stream_input;
 #[cfg(feature = "local-whisper")]
 mod whisper;
 
+/// Preferred compute device for on-device speech recognition.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Acceleration {
+    /// Always run on CPU; skip GPU probing and worker startup.
+    #[default]
+    Cpu,
+    /// Use an installed, validated GPU backend when beneficial; otherwise CPU.
+    Auto,
+    /// Prefer a compatible GPU backend; fall back to CPU with a reason if unavailable.
+    Gpu,
+}
+
+/// Actual execution backend and device reported by a loaded provider.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionInfo {
+    /// Backend identifier (e.g. `"cpu"`, `"cuda"`).
+    pub backend: String,
+    /// Human-readable device or adapter name (e.g. `"CPU"`, `"NVIDIA GeForce RTX 3080"`).
+    pub device: String,
+    /// True only when native runtime evidence confirmed this backend executed.
+    pub verified: bool,
+    /// Short explanation when execution fell back or differs from what was requested.
+    pub note: Option<String>,
+}
+
+impl ExecutionInfo {
+    pub fn cpu(verified: bool, note: Option<String>) -> Self {
+        Self {
+            backend: "cpu".to_owned(),
+            device: "CPU".to_owned(),
+            verified,
+            note,
+        }
+    }
+}
+
 /// On-device speech recognition engine selected for a local model artifact.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum LocalEngine {
     Whisper,
     SherpaOffline,
@@ -31,6 +71,8 @@ pub enum SpeechConfig {
         engine: LocalEngine,
         model_id: String,
         artifact: PathBuf,
+        acceleration: Acceleration,
+        gpu_device: Option<u32>,
     },
     OpenAiCompatible {
         model_id: String,
@@ -68,6 +110,31 @@ impl SpeechConfig {
             engine,
             model_id,
             artifact,
+            acceleration: Acceleration::Cpu,
+            gpu_device: None,
+        }
+    }
+
+    /// Select a local runtime with an explicit acceleration preference.
+    pub fn local_with_acceleration(
+        artifact: PathBuf,
+        acceleration: Acceleration,
+        gpu_device: Option<u32>,
+    ) -> Self {
+        match Self::local(artifact) {
+            Self::Local {
+                engine,
+                model_id,
+                artifact,
+                ..
+            } => Self::Local {
+                engine,
+                model_id,
+                artifact,
+                acceleration,
+                gpu_device,
+            },
+            other => other,
         }
     }
 
@@ -102,6 +169,11 @@ pub trait SpeechProvider: Send {
     fn start_live(&mut self) -> Option<Box<dyn LiveSession>> {
         None
     }
+
+    /// Reports the actual execution backend and device for this provider.
+    fn execution_info(&self) -> ExecutionInfo {
+        ExecutionInfo::cpu(false, None)
+    }
 }
 
 /// A recording being transcribed while it happens.
@@ -121,7 +193,9 @@ pub fn load_local(
     load_local_config(&SpeechConfig::local(artifact.into()), language)
 }
 
-fn load_local_config(
+/// Load an on-device provider using an explicit [`SpeechConfig::Local`]
+/// configuration, including its acceleration preference.
+pub fn load_local_config(
     config: &SpeechConfig,
     language: Option<&str>,
 ) -> Result<Box<dyn SpeechProvider>> {
@@ -133,16 +207,22 @@ fn load_local_config(
             engine: LocalEngine::Whisper,
             model_id,
             artifact,
+            acceleration,
+            gpu_device,
         } => Ok(Box::new(whisper::LocalWhisper::load(
             model_id.clone(),
             artifact,
             language,
+            *acceleration,
+            *gpu_device,
         )?)),
         #[cfg(feature = "local-sherpa")]
         SpeechConfig::Local {
             engine: LocalEngine::SherpaOffline,
             model_id,
             artifact,
+            acceleration,
+            ..
         } => {
             let family = crate::models::for_path(artifact)
                 .map(|model| model.family)
@@ -151,6 +231,7 @@ fn load_local_config(
                 family,
                 model_id.clone(),
                 artifact,
+                *acceleration,
             )?))
         }
         #[cfg(feature = "local-sherpa")]
@@ -158,10 +239,13 @@ fn load_local_config(
             engine: LocalEngine::SherpaStreaming,
             model_id,
             artifact,
+            acceleration,
+            ..
         } => Ok(Box::new(sherpa::StreamingSherpa::load(
             model_id.clone(),
             artifact,
             language,
+            *acceleration,
         )?)),
         #[cfg(not(all(feature = "local-whisper", feature = "local-sherpa")))]
         SpeechConfig::Local { .. } => Err(SpeechError::ModelUnavailable(

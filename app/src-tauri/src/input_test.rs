@@ -161,6 +161,8 @@ pub fn listen(app: AppHandle) {
                                             engine: yap_app::speech::LocalEngine::Whisper,
                                             model_id: "test".to_owned(),
                                             artifact: PathBuf::new(),
+                                            acceleration: yap_app::speech::Acceleration::Cpu,
+                                            gpu_device: None,
                                         },
                                         language: None,
                                     },

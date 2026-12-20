@@ -2,7 +2,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use yap_app::coordinator::TranscriptionRequest;
 
 use super::engines::Engines;
@@ -35,15 +35,17 @@ pub(super) fn run(
     let engines = app.state::<Engines>();
     let speech = &request.settings.speech;
     let language = request.settings.language.clone();
-    let mut provider = engines.take(
+    let (key, mut provider, generation) = engines.take(
         speech,
         &language,
         request.settings.remote_api_key_env.as_deref(),
+        cancelled,
     )?;
     let result = provider
         .transcribe(&audio.normalized, cancelled)
         .map(|transcript| transcript.text)
         .map_err(|error| error.to_string());
-    engines.keep(speech, language, provider);
+    engines.keep(generation, key, provider);
+    let _ = app.emit_to("main", "acceleration-status", engines.acceleration_status());
     result
 }

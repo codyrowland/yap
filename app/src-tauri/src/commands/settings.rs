@@ -1,10 +1,12 @@
 use serde::Serialize;
 use tauri::{AppHandle, State};
+use yap_app::gpu_worker::AccelerationStatus;
 use yap_app::settings::{LANGUAGES, Settings};
 use yap_app::speech::cloud::{self, Provider};
 
 use super::models::{LocalModel, local_models};
 use crate::config;
+use crate::dictation::Engines;
 use crate::state::{SessionState, SharedSettings};
 use crate::{audio, talk_key_state};
 
@@ -16,6 +18,11 @@ pub fn microphones() -> Result<Vec<String>, String> {
 #[tauri::command]
 pub fn current_settings(settings: State<'_, SharedSettings>) -> Result<Settings, String> {
     Ok(Settings::clone(&settings.get()))
+}
+
+#[tauri::command]
+pub fn acceleration_status(engines: State<'_, Engines>) -> AccelerationStatus {
+    engines.acceleration_status()
 }
 
 /// Saves the full settings object. The UI always sends every field, so a

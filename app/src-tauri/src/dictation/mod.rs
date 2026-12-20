@@ -19,7 +19,7 @@ use crate::platform::FieldWatch;
 use crate::state::{Session, SessionState, SharedSettings, Target, lock};
 use crate::{audio, talk_key_state};
 
-pub use engines::{Engines, preload, unload};
+pub use engines::{Engines, preload, shutdown, start_worker_reaper, unload};
 pub use insert::insert_transcript;
 pub use keys::run_talk_key_events;
 pub use live::LiveState;
@@ -165,6 +165,7 @@ async fn stop_recording(
         )
     };
     drop(muted);
+    let released_at = Instant::now();
     let recording = capture.stop();
     // A recording that hit the length limit is still transcribed: the limit
     // ends it, like releasing the key.
@@ -193,14 +194,11 @@ async fn stop_recording(
         ));
         if !audio::meaningful_audio(&normalized) {
             crate::logfile::write(&format!("recording {id}: no meaningful audio"));
-            session.coordinator.release(id, None, Instant::now());
+            session.coordinator.release(id, None, released_at);
             return Ok(Stopped::Silent);
         }
 
-        let Some(request) = session
-            .coordinator
-            .release(id, Some(seconds), Instant::now())
-        else {
+        let Some(request) = session.coordinator.release(id, Some(seconds), released_at) else {
             return Err("Recording timed out".to_owned());
         };
         let raw = request
@@ -213,12 +211,14 @@ async fn stop_recording(
     let (engine, model) = yap_app::settings::describe_speech(&request.settings.speech);
     overlay::show(&app, Overlay::Transcribing { engine, model });
 
+    let transcribe_started = Instant::now();
     let worker_cancelled = Arc::clone(&cancelled);
     let worker_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         transcribe::run(&worker_app, &request, audio, &worker_cancelled)
     })
     .await;
+    let transcribe_ms = transcribe_started.elapsed().as_millis();
     let result = match result {
         Ok(result) => result,
         Err(error) => Err(error.to_string()),
@@ -230,12 +230,22 @@ async fn stop_recording(
         )),
         Err(error) => crate::logfile::write(&format!("transcription {id} failed: {error}")),
     }
+    let mut cleanup_ms = 0_u128;
     let result = match result {
         Ok(text) if cleanup && yap_app::cleanup::worth_cleaning(&text) => {
-            Ok(polish(&app, text, &cancelled).await)
+            let cleanup_started = Instant::now();
+            let polished = polish(&app, text, &cancelled).await;
+            cleanup_ms = cleanup_started.elapsed().as_millis();
+            Ok(polished)
         }
         other => other,
     };
+    if result.is_ok() {
+        crate::logfile::write(&format!(
+            "timing {id}: transcribe={transcribe_ms}ms cleanup={cleanup_ms}ms release_to_transcript={}ms",
+            released_at.elapsed().as_millis()
+        ));
+    }
     let result = result.map(|text| yap_app::replacements::apply(&text, &replacements));
     let mut session = lock(&session)?;
     finish_transcription(&mut session, id, result)

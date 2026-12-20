@@ -23,9 +23,17 @@ struct Inserted {
 /// Inserts recording `id`'s transcript where the talk key was pressed.
 /// Returns whether text was inserted.
 pub async fn insert_transcript(app: AppHandle, id: u64) -> bool {
-    let own = app.state::<SessionState>().lock().is_ok_and(|session| {
-        matches!(session.coordinator.destination(id), Some(Some(Target::Yap)))
-    });
+    let insert_started = Instant::now();
+    let (own, released_at) = app
+        .state::<SessionState>()
+        .lock()
+        .map(|session| {
+            (
+                matches!(session.coordinator.destination(id), Some(Some(Target::Yap))),
+                session.coordinator.released_at(id),
+            )
+        })
+        .unwrap_or((false, None));
     let result = if own {
         insert_own(&app, id).await
     } else {
@@ -50,6 +58,13 @@ pub async fn insert_transcript(app: AppHandle, id: u64) -> bool {
             text,
             info,
         }) => {
+            let insert_ms = insert_started.elapsed().as_millis();
+            if let Some(released_at) = released_at {
+                crate::logfile::write(&format!(
+                    "timing {id}: insert={insert_ms}ms release_to_insert={}ms",
+                    released_at.elapsed().as_millis()
+                ));
+            }
             overlay::flash(
                 &app,
                 Overlay::Done {

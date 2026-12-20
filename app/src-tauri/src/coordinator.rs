@@ -67,6 +67,7 @@ struct Job<D> {
     settings: Settings,
     text: Option<String>,
     deadline: Instant,
+    released_at: Option<Instant>,
     audio_seconds: f32,
     cancelled: Arc<AtomicBool>,
 }
@@ -128,6 +129,14 @@ impl<D: Clone> Coordinator<D> {
         self.job.as_ref().map(|job| &job.destination)
     }
 
+    /// When the talk key was released for job `id`, for end-to-end latency timing.
+    pub fn released_at(&self, id: u64) -> Option<Instant> {
+        self.job
+            .as_ref()
+            .filter(|job| job.id == id)
+            .and_then(|job| job.released_at)
+    }
+
     /// Set when active job `id` is cancelled, so its work can stop early.
     pub fn cancel_flag(&self, id: u64) -> Option<Arc<AtomicBool>> {
         if !self.is_active(id) {
@@ -149,6 +158,7 @@ impl<D: Clone> Coordinator<D> {
             settings,
             text: None,
             deadline: now + RECORDING_LIMIT,
+            released_at: None,
             audio_seconds: 0.0,
             cancelled: Arc::new(AtomicBool::new(false)),
         });
@@ -177,6 +187,7 @@ impl<D: Clone> Coordinator<D> {
         }
 
         job.audio_seconds = audio_seconds.unwrap_or_default();
+        job.released_at = Some(now);
         job.deadline = now + TRANSCRIPTION_LIMIT;
         self.phase = Phase::Transcribing;
         Some(TranscriptionRequest {
@@ -324,6 +335,8 @@ mod tests {
                 engine: crate::speech::LocalEngine::Whisper,
                 model_id: "base".to_owned(),
                 artifact: "local-model.bin".into(),
+                acceleration: crate::speech::Acceleration::Cpu,
+                gpu_device: None,
             },
             language: None,
         }

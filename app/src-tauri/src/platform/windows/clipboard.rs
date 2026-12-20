@@ -322,14 +322,21 @@ pub fn paste(text: &str, guard: PasteGuard) -> PasteResult {
         return PasteResult::Failed;
     }
     let written = put(&open, &[text_format(text)]);
-    let ours = Version::current();
-    if !written || ours.owner != owner.0 || ours.sequence == 0 {
-        if ours.owner == owner.0 {
+    let before_close = Version::current();
+    if !written || before_close.owner != owner.0 || before_close.sequence == 0 {
+        if before_close.owner == owner.0 {
             put(&open, &saved);
         }
         return PasteResult::Failed;
     }
     drop(open);
+    // Read the clipboard sequence after CloseClipboard: Windows synthesizes
+    // CF_LOCALE / CF_TEXT / CF_OEMTEXT on close, incrementing the sequence
+    // number while keeping our unique message window as the clipboard owner.
+    let ours = Version::current();
+    if ours.owner != owner.0 || ours.sequence == 0 {
+        return PasteResult::Failed;
+    }
     let sent = guard.send(|| ours.matches(Version::current()), || chord(VK_V));
     if sent {
         std::thread::sleep(PASTE_SETTLE);

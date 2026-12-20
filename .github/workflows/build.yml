@@ -30,6 +30,12 @@ jobs:
 
       - name: Build application
         working-directory: app/src-tauri
+        env:
+          # cmake-rs strips /O* when synthesizing CMAKE_*_FLAGS_RELEASE for the
+          # Visual Studio generator, leaving whisper.cpp/ggml unoptimized unless
+          # explicit MSVC Release flags are provided.
+          CMAKE_C_FLAGS_RELEASE: /O2 /Ob2 /DNDEBUG /MD
+          CMAKE_CXX_FLAGS_RELEASE: /O2 /Ob2 /DNDEBUG /MD
         run: cargo tauri build --no-bundle -- --locked
 
       - name: Log in to Azure

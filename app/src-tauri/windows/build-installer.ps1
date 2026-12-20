@@ -20,6 +20,16 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
     throw 'vc_redist.x64.exe is not signed by Microsoft'
 }
 
+# cmake-rs strips /O* when synthesizing CMAKE_*_FLAGS_RELEASE for the Visual
+# Studio generator, leaving whisper.cpp/ggml unoptimized unless explicit MSVC
+# Release flags are provided.
+if (-not $env:CMAKE_C_FLAGS_RELEASE) {
+    $env:CMAKE_C_FLAGS_RELEASE = '/O2 /Ob2 /DNDEBUG /MD'
+}
+if (-not $env:CMAKE_CXX_FLAGS_RELEASE) {
+    $env:CMAKE_CXX_FLAGS_RELEASE = '/O2 /Ob2 /DNDEBUG /MD'
+}
+
 Push-Location $root
 try {
     if ($Signed) {

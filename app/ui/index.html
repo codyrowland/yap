@@ -184,6 +184,26 @@
             <span class="tag tag-accent engine-tag" data-engine="local">Active engine</span>
             <button type="button" class="btn btn-primary use-engine" data-engine="local">Use on-device</button>
           </div>
+          <div class="rows" style="margin-bottom:18px">
+            <div class="setting-row">
+              <div class="what">
+                <strong>Hardware acceleration</strong>
+                <span id="accel-status">Using CPU. Optional GPU acceleration speeds up Whisper models.</span>
+              </div>
+              <div class="seg" role="radiogroup" aria-label="Hardware acceleration">
+                <label class="seg-opt"><input type="radio" name="acceleration" value="cpu"><span>CPU only</span></label>
+                <label class="seg-opt"><input type="radio" name="acceleration" value="auto"><span>Automatic</span></label>
+                <label class="seg-opt"><input type="radio" name="acceleration" value="gpu"><span>GPU preferred</span></label>
+              </div>
+            </div>
+            <div class="setting-row" id="gpu-adapter-row" hidden>
+              <div class="what">
+                <strong>GPU adapter</strong>
+                <span>Choose which compatible GPU handles accelerated transcription.</span>
+              </div>
+              <div class="control"><select id="gpu-device" class="input"></select></div>
+            </div>
+          </div>
           <div class="rows" id="families"></div>
           <div class="storage"><span id="storage"></span><button id="open-models-folder" type="button" class="btn btn-ghost" style="font-size:12px">Open models folder</button></div>
         </section>
@@ -264,6 +284,7 @@
 
     let settings = null;
     let catalog = null;
+    let accelStatus = null;
     let tab = 'talk';
     let openFamilies = new Set();
 
@@ -316,6 +337,7 @@
       for (const button of document.querySelectorAll('.use-engine')) button.hidden = button.dataset.engine === settings.engine;
       renderKeys();
       renderGeneral();
+      renderAcceleration();
       renderFamilies();
       renderCloud();
       renderRemote();
@@ -692,6 +714,55 @@
       return row;
     }
 
+    function renderAcceleration() {
+      const mode = settings.acceleration || 'cpu';
+      for (const radio of document.querySelectorAll('[name="acceleration"]')) radio.checked = radio.value === mode;
+      const statusEl = $('accel-status');
+      const adapterRow = $('gpu-adapter-row');
+      const adapterSelect = $('gpu-device');
+      if (!accelStatus) {
+        statusEl.textContent = mode === 'cpu'
+          ? 'CPU only · GPU probing disabled.'
+          : 'Checking local acceleration status…';
+        adapterRow.hidden = true;
+        return;
+      }
+      const backend = (accelStatus.activeBackend || 'cpu').toUpperCase();
+      const device = accelStatus.activeDevice || 'CPU';
+      let line = '';
+      if (accelStatus.activeBackend && accelStatus.activeBackend !== 'cpu') {
+        const badge = accelStatus.verified ? `${backend} acceleration active` : `${backend} (unverified)`;
+        line = `${device} · ${badge}`;
+      } else if (mode === 'cpu') {
+        line = accelStatus.workerInstalled
+          ? 'CPU only · Optional GPU worker installed (idle).'
+          : 'CPU only · Optional GPU acceleration is off.';
+      } else {
+        line = `CPU active`;
+      }
+      if (accelStatus.fallbackReason) line += ` · ${accelStatus.fallbackReason}`;
+      statusEl.textContent = line;
+
+      const adapters = accelStatus.adapters || [];
+      if (mode !== 'cpu' && adapters.length > 1) {
+        adapterRow.hidden = false;
+        adapterSelect.replaceChildren(new Option('Automatic (first adapter)', ''));
+        for (const adapter of adapters) {
+          const mem = adapter.vramTotalMb ? ` (${Math.round(adapter.vramTotalMb / 1024)} GB)` : '';
+          adapterSelect.add(new Option(`${adapter.name}${mem}`, String(adapter.index)));
+        }
+        adapterSelect.value = settings.gpuDevice == null ? '' : String(settings.gpuDevice);
+      } else {
+        adapterRow.hidden = true;
+      }
+    }
+    for (const radio of document.querySelectorAll('[name="acceleration"]')) {
+      radio.onchange = () => save({ acceleration: radio.value });
+    }
+    $('gpu-device').onchange = event => save({
+      gpuDevice: event.target.value === '' ? null : Number(event.target.value),
+    });
+
     function renderFamilies() {
       const container = $('families');
       container.replaceChildren();
@@ -881,15 +952,22 @@
       },
     });
     listen('cleanup-status', ({ payload }) => { if (cleanup) { cleanup.status = payload; renderCleanup(); } });
+    listen('acceleration-status', ({ payload }) => { accelStatus = payload; if (settings) renderAcceleration(); });
     listen('settings-changed', async () => { try { settings = await invoke('current_settings'); render(); } catch (_) {} });
     listen('dictation-preview', ({ payload }) => say(payload));
 
     // ---------- start ----------
     invoke('onboarding_needed').then(async needed => {
       if (needed) { location.replace('onboarding.html'); return; }
-      const [devices, saved, list] = await Promise.all([invoke('microphones'), invoke('current_settings'), Models.catalog()]);
+      const [devices, saved, list, accel] = await Promise.all([
+        invoke('microphones'),
+        invoke('current_settings'),
+        Models.catalog(),
+        invoke('acceleration_status').catch(() => null),
+      ]);
       settings = saved;
       catalog = list;
+      accelStatus = accel;
       await refreshCleanup().catch(say);
       devices.forEach((name, index) => $('microphone').add(new Option(name, index)));
       if (!devices.length) say('No microphones found');

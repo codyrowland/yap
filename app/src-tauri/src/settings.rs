@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::speech::{SpeechConfig, cloud};
+use crate::speech::{Acceleration, SpeechConfig, cloud};
 
 /// Engine and model names shown in Yap's history and overlay.
 pub fn describe_speech(config: &SpeechConfig) -> (String, String) {
@@ -88,6 +88,11 @@ pub struct Settings {
     pub toggle_key: String,
     pub engine: Engine,
     pub local_model_path: Option<String>,
+    /// Preferred compute device for on-device transcription.
+    /// Defaults to CPU during the pilot until the user opts in.
+    pub acceleration: Acceleration,
+    /// Optional GPU adapter index override (0-based). `None` lets the worker choose.
+    pub gpu_device: Option<u32>,
     pub cloud_provider: String,
     /// Chosen model per cloud provider, so switching providers keeps choices.
     pub cloud_models: BTreeMap<String, String>,
@@ -131,6 +136,8 @@ impl Default for Settings {
             toggle_key: DEFAULT_TOGGLE_KEY.to_owned(),
             engine: Engine::Local,
             local_model_path: None,
+            acceleration: Acceleration::Cpu,
+            gpu_device: None,
             cloud_provider: "openai".to_owned(),
             cloud_models: BTreeMap::new(),
             custom_base_url: String::new(),
@@ -193,7 +200,11 @@ impl Settings {
                 if artifact.as_os_str().is_empty() {
                     return Err("Select an on-device model before dictating".to_owned());
                 }
-                Ok(SpeechConfig::local(artifact))
+                Ok(SpeechConfig::local_with_acceleration(
+                    artifact,
+                    self.acceleration,
+                    self.gpu_device,
+                ))
             }
             Engine::Cloud => Ok(SpeechConfig::Cloud {
                 provider: self.cloud_provider.clone(),
@@ -489,6 +500,37 @@ mod tests {
             }
         );
         assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.acceleration, Acceleration::Cpu);
+        assert_eq!(settings.gpu_device, None);
+    }
+
+    #[test]
+    fn acceleration_setting_round_trips_and_flows_into_speech_config() {
+        for (mode, json_name) in [
+            (Acceleration::Cpu, "\"cpu\""),
+            (Acceleration::Auto, "\"auto\""),
+            (Acceleration::Gpu, "\"gpu\""),
+        ] {
+            let settings = Settings {
+                local_model_path: Some("models/ggml-base.bin".into()),
+                acceleration: mode,
+                gpu_device: Some(1),
+                ..Settings::default()
+            };
+            let json = settings.to_json().unwrap();
+            assert!(json.contains(&format!("\"acceleration\": {json_name}")));
+            let loaded = Settings::from_json(&json).unwrap();
+            assert_eq!(loaded.acceleration, mode);
+            assert_eq!(loaded.gpu_device, Some(1));
+            assert!(matches!(
+                loaded.speech_config(),
+                Ok(SpeechConfig::Local {
+                    acceleration,
+                    gpu_device: Some(1),
+                    ..
+                }) if acceleration == mode
+            ));
+        }
     }
 
     #[test]

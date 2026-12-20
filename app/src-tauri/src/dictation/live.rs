@@ -56,11 +56,13 @@ pub(super) fn start(
                 .is_ok_and(|session| session.coordinator.is_active(id) && session.capture.is_some())
         };
         let engines = app.state::<Engines>();
-        let Ok(mut engine) = engines.take(&speech, &language, None) else {
+        let cancelled = AtomicBool::new(false);
+        let Ok((key, mut engine, generation)) = engines.take(&speech, &language, None, &cancelled)
+        else {
             return;
         };
         let session = engine.start_live();
-        engines.keep(&speech, language, engine);
+        engines.keep(generation, key, engine);
         let Some(session) = session else {
             return;
         };
