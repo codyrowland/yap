@@ -6,6 +6,8 @@ edition = "2024"
 [features]
 default = []
 cuda = ["yap-core/whisper-cuda"]
+vulkan = ["yap-core/whisper-vulkan", "whisper-rs/vulkan"]
+metal = ["yap-core/whisper-metal"]
 
 [dependencies]
 log = "=0.4.35"

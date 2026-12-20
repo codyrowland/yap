@@ -32,6 +32,19 @@ pub enum Acceleration {
     Gpu,
 }
 
+/// Returns the Whisper GPU backend compiled directly into this binary, if any.
+pub const fn compiled_whisper_gpu_backend() -> Option<&'static str> {
+    if cfg!(feature = "whisper-cuda") {
+        Some("cuda")
+    } else if cfg!(feature = "whisper-vulkan") {
+        Some("vulkan")
+    } else if cfg!(feature = "whisper-metal") {
+        Some("metal")
+    } else {
+        None
+    }
+}
+
 /// Actual execution backend and device reported by a loaded provider.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

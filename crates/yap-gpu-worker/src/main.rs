@@ -8,13 +8,16 @@
 
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::PathBuf;
+#[cfg(any(feature = "cuda", feature = "metal"))]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+#[cfg(feature = "vulkan")]
+use yap_core::worker_protocol::is_software_vulkan_device;
 use yap_core::worker_protocol::{
-    GpuAdapter, PROTOCOL_VERSION, WorkerErrorCode, WorkerRequest, WorkerResponse, decode_pcm_f32,
-    read_frame, write_frame,
+    BackendEvidence, GpuAdapter, PROTOCOL_VERSION, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    decode_pcm_f32, read_frame, write_frame,
 };
 use yap_core::{Acceleration, ExecutionInfo, SpeechConfig, SpeechError, SpeechProvider};
 
@@ -23,6 +26,10 @@ const WORKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 fn runtime_version() -> &'static str {
     if cfg!(feature = "cuda") {
         "whisper-cuda-0.16"
+    } else if cfg!(feature = "vulkan") {
+        "whisper-vulkan-0.16"
+    } else if cfg!(feature = "metal") {
+        "whisper-metal-0.16"
     } else {
         "whisper-cpu-0.16"
     }
@@ -31,27 +38,20 @@ fn runtime_version() -> &'static str {
 fn compiled_backend() -> &'static str {
     if cfg!(feature = "cuda") {
         "cuda"
+    } else if cfg!(feature = "vulkan") {
+        "vulkan"
+    } else if cfg!(feature = "metal") {
+        "metal"
     } else {
         "cpu"
     }
 }
 
-#[derive(Default)]
-struct BackendEvidence {
-    backend: Option<String>,
-    device_label: Option<String>,
-    gpu_buffer_allocated: bool,
-    saw_cpu_fallback: bool,
-    adapters_seen: Vec<String>,
+fn is_gpu_compiled() -> bool {
+    compiled_backend() != "cpu"
 }
 
-static EVIDENCE: Mutex<BackendEvidence> = Mutex::new(BackendEvidence {
-    backend: None,
-    device_label: None,
-    gpu_buffer_allocated: false,
-    saw_cpu_fallback: false,
-    adapters_seen: Vec::new(),
-});
+static EVIDENCE: Mutex<BackendEvidence> = Mutex::new(BackendEvidence::new());
 
 struct WorkerLogger {
     verbose_stderr: bool,
@@ -59,47 +59,8 @@ struct WorkerLogger {
 
 impl WorkerLogger {
     fn observe_line(line: &str) {
-        let Ok(mut evidence) = EVIDENCE.lock() else {
-            return;
-        };
-        let lower = line.to_ascii_lowercase();
-        if let Some(rest) = line.split("using ").nth(1)
-            && let Some(backend_name) = rest.split(" backend").next()
-        {
-            let token = backend_name.trim();
-            if token.starts_with("CUDA") {
-                evidence.backend = Some("cuda".to_owned());
-                evidence.device_label = Some(token.to_owned());
-            } else if token.eq_ignore_ascii_case("CPU") {
-                evidence.saw_cpu_fallback = true;
-            }
-        }
-        // `whisper_init_from_file_with_params_no_state` loads model weights onto
-        // CUDA before `create_state` runs, logging e.g.:
-        //   "whisper_model_load:        CUDA0 total size =   147.37 MB"
-        if let Some(before) = line.split(" total size =").next()
-            && line.contains(" total size =")
-            && let Some(token) = before.split_whitespace().last()
-        {
-            if token.starts_with("CUDA") {
-                evidence.backend = Some("cuda".to_owned());
-                evidence.device_label = Some(token.to_owned());
-                evidence.gpu_buffer_allocated = true;
-            } else if token.eq_ignore_ascii_case("CPU") {
-                evidence.saw_cpu_fallback = true;
-            }
-        }
-        if lower.contains("cuda") && lower.contains("buffer size") {
-            evidence.gpu_buffer_allocated = true;
-        }
-        if let Some(idx) = line.find("Device ")
-            && let Some(colon) = line[idx..].find(':')
-        {
-            let rest = line[idx + colon + 1..].trim();
-            let name = rest.split(',').next().unwrap_or(rest).trim();
-            if !name.is_empty() && !evidence.adapters_seen.iter().any(|seen| seen == name) {
-                evidence.adapters_seen.push(name.to_owned());
-            }
+        if let Ok(mut evidence) = EVIDENCE.lock() {
+            evidence.observe_line(line);
         }
     }
 }
@@ -122,10 +83,7 @@ impl log::Log for WorkerLogger {
 
 fn reset_evidence() {
     if let Ok(mut evidence) = EVIDENCE.lock() {
-        evidence.backend = None;
-        evidence.device_label = None;
-        evidence.gpu_buffer_allocated = false;
-        evidence.saw_cpu_fallback = false;
+        evidence.reset_for_load();
     }
 }
 
@@ -134,50 +92,36 @@ fn resolve_execution(
     gpu_device: Option<u32>,
     probed_adapters: &[GpuAdapter],
 ) -> ExecutionInfo {
+    if !is_gpu_compiled() {
+        return provider_info;
+    }
     let Ok(evidence) = EVIDENCE.lock() else {
         return provider_info;
     };
-    let index = gpu_device.unwrap_or(0) as usize;
-    let adapter_name = probed_adapters
-        .iter()
-        .find(|adapter| adapter.index as usize == index)
-        .map(|adapter| adapter.name.clone())
-        .or_else(|| evidence.adapters_seen.get(index).cloned());
-
-    if cfg!(feature = "cuda") {
-        if evidence.backend.as_deref() == Some("cuda") {
-            return ExecutionInfo {
-                backend: "cuda".to_owned(),
-                device: adapter_name
-                    .or_else(|| evidence.device_label.clone())
-                    .unwrap_or_else(|| format!("CUDA{index}")),
-                verified: true,
-                note: None,
-            };
-        }
-        if evidence.saw_cpu_fallback {
-            return ExecutionInfo::cpu(
-                true,
-                Some("CUDA backend fell back to CPU during model load".to_owned()),
-            );
-        }
-        return ExecutionInfo {
-            backend: "cuda".to_owned(),
-            device: adapter_name.unwrap_or_else(|| format!("CUDA{index}")),
-            verified: false,
-            note: Some("GPU execution could not be verified from native runtime logs".to_owned()),
-        };
-    }
-
-    provider_info
+    evidence.resolve(compiled_backend(), gpu_device, probed_adapters)
 }
 
-/// Probes NVIDIA adapters via `nvidia-smi` (installed with standard NVIDIA
-/// display drivers, without requiring CUDA Toolkit).
+/// Probes hardware GPU adapters for the compiled backend without requiring
+/// developer toolkits.
 fn probe_adapters() -> Vec<GpuAdapter> {
-    if !cfg!(feature = "cuda") {
-        return Vec::new();
+    #[cfg(feature = "cuda")]
+    {
+        return probe_cuda_adapters();
     }
+    #[cfg(all(feature = "vulkan", not(feature = "cuda")))]
+    {
+        return probe_vulkan_adapters();
+    }
+    #[cfg(all(feature = "metal", not(feature = "cuda"), not(feature = "vulkan")))]
+    {
+        return probe_metal_adapters();
+    }
+    #[allow(unreachable_code)]
+    Vec::new()
+}
+
+#[cfg(feature = "cuda")]
+fn probe_cuda_adapters() -> Vec<GpuAdapter> {
     let mut command = Command::new("nvidia-smi");
     command.args([
         "--query-gpu=index,name,memory.total,memory.free,driver_version",
@@ -198,6 +142,47 @@ fn probe_adapters() -> Vec<GpuAdapter> {
     parse_nvidia_smi(&String::from_utf8_lossy(&output.stdout))
 }
 
+#[cfg(feature = "vulkan")]
+fn probe_vulkan_adapters() -> Vec<GpuAdapter> {
+    let devices = whisper_rs::vulkan::list_devices();
+    let mut adapters = Vec::new();
+    for dev in devices {
+        if dev.id < 0 || is_software_vulkan_device(&dev.name) {
+            continue;
+        }
+        adapters.push(GpuAdapter {
+            index: dev.id as u32,
+            name: dev.name.trim().to_owned(),
+            backend: "vulkan".to_owned(),
+            vram_total_mb: (dev.vram.total > 0).then_some((dev.vram.total / (1024 * 1024)) as u64),
+            vram_free_mb: (dev.vram.free > 0).then_some((dev.vram.free / (1024 * 1024)) as u64),
+            driver_version: None,
+        });
+    }
+    adapters
+}
+
+#[cfg(all(feature = "metal", not(feature = "cuda"), not(feature = "vulkan")))]
+fn probe_metal_adapters() -> Vec<GpuAdapter> {
+    let name = Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Apple Metal".to_owned());
+    vec![GpuAdapter {
+        index: 0,
+        name,
+        backend: "metal".to_owned(),
+        vram_total_mb: None,
+        vram_free_mb: None,
+        driver_version: None,
+    }]
+}
+
+#[cfg(any(test, feature = "cuda"))]
 fn parse_nvidia_smi(stdout: &str) -> Vec<GpuAdapter> {
     let mut adapters = Vec::new();
     for line in stdout.lines() {
@@ -232,8 +217,13 @@ fn classify_error(error: &SpeechError) -> WorkerErrorCode {
             let lower = message.to_ascii_lowercase();
             if lower.contains("out of memory") || lower.contains("oom") || lower.contains("alloc") {
                 WorkerErrorCode::OutOfMemory
-            } else if lower.contains("cuda")
-                && (lower.contains("driver") || lower.contains("no device"))
+            } else if (lower.contains("cuda")
+                || lower.contains("vulkan")
+                || lower.contains("metal"))
+                && (lower.contains("driver")
+                    || lower.contains("no device")
+                    || lower.contains("not found")
+                    || lower.contains("unavailable"))
             {
                 WorkerErrorCode::DeviceUnavailable
             } else {
@@ -299,7 +289,9 @@ fn main() {
         verbose_stderr: verbose,
     }));
     let _ = log::set_logger(logger);
-    log::set_max_level(log::LevelFilter::Info);
+    // Debug level is needed so ggml_vulkan's device enumeration and CPU-device
+    // warnings reach `BackendEvidence::observe_line`.
+    log::set_max_level(log::LevelFilter::Debug);
     whisper_rs::install_logging_hooks();
 
     let adapters = probe_adapters();
@@ -366,13 +358,16 @@ fn main() {
 
                     // Release previous model before allocating VRAM for the next one.
                     loaded = None;
-                    if cfg!(feature = "cuda") {
+                    if is_gpu_compiled() {
                         if worker_adapters.is_empty() {
                             let response = WorkerResponse::Error {
                                 request_id: Some(request_id),
                                 recording_id: None,
                                 code: WorkerErrorCode::DeviceUnavailable,
-                                message: "No compatible NVIDIA GPU adapter was detected".to_owned(),
+                                message: format!(
+                                    "No compatible {} GPU adapter was detected",
+                                    compiled_backend().to_ascii_uppercase()
+                                ),
                             };
                             if send_response(&worker_writer, &response).is_err() {
                                 break;
@@ -396,21 +391,26 @@ fn main() {
                     }
 
                     reset_evidence();
-                    let acceleration = if cfg!(feature = "cuda") {
+                    let acceleration = if is_gpu_compiled() {
                         Acceleration::Gpu
                     } else {
                         Acceleration::Cpu
                     };
+                    let selected_device = if is_gpu_compiled() {
+                        gpu_device.or_else(|| worker_adapters.first().map(|a| a.index))
+                    } else {
+                        None
+                    };
                     let config = SpeechConfig::local_with_acceleration(
                         artifact.clone(),
                         acceleration,
-                        gpu_device,
+                        selected_device,
                     );
                     let response = match yap_core::load_local_config(&config, language.as_deref()) {
                         Ok(provider) => {
                             let execution = resolve_execution(
                                 provider.execution_info(),
-                                gpu_device,
+                                selected_device,
                                 &worker_adapters,
                             );
                             loaded = Some(LoadedModel {

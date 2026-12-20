@@ -14,12 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use yap_core::download;
-use yap_core::worker_protocol::PROTOCOL_VERSION;
+use yap_core::worker_protocol::{PROTOCOL_VERSION, is_software_vulkan_device};
 
 use crate::gpu_worker::{WORKER_EXE, WORKER_PATH_ENV, WORKER_RUNTIME_SUBDIR};
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const WHISPER_CUDA_ID: &str = WORKER_RUNTIME_SUBDIR;
+pub const WHISPER_VULKAN_ID: &str = "whisper-vulkan";
+pub const ALL_RUNTIME_IDS: &[&str] = &[WHISPER_CUDA_ID, WHISPER_VULKAN_ID];
 pub const RUNTIME_MANIFEST_ENV: &str = "YAP_GPU_RUNTIME_MANIFEST";
 pub const INSTALLED_MANIFEST_FILE: &str = "manifest.json";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -69,45 +71,155 @@ pub struct RuntimeManifest {
     pub signing: SigningInfo,
 }
 
-/// Built-in metadata for the optional Windows x64 Whisper NVIDIA CUDA runtime.
+/// Built-in metadata for optional out-of-process Whisper GPU runtimes for a
+/// specific target OS and architecture.
 ///
-/// Download URL, byte sizes, and SHA-256 hashes are populated when a signed GPU
-/// runtime release asset is published, or supplied locally via
+/// Download URL, byte sizes, and SHA-256 hashes are populated when signed GPU
+/// runtime release assets are published, or supplied locally via
 /// `YAP_GPU_RUNTIME_MANIFEST` during staging/testing.
-pub fn builtin_manifest(id: &str) -> Option<RuntimeManifest> {
-    if id != WHISPER_CUDA_ID {
-        return None;
+pub fn builtin_manifest_for_target(id: &str, os: &str, arch: &str) -> Option<RuntimeManifest> {
+    let exe = if os == "windows" {
+        "yap-gpu-worker.exe"
+    } else {
+        "yap-gpu-worker"
+    };
+    match (id, os, arch) {
+        (WHISPER_CUDA_ID, "windows", "x86_64") => Some(RuntimeManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: WHISPER_CUDA_ID.to_owned(),
+            label: "Whisper NVIDIA CUDA runtime".to_owned(),
+            version: format!("{APP_VERSION}-cuda13"),
+            backend: "cuda".to_owned(),
+            platform: "windows".to_owned(),
+            arch: "x86_64".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            supported_devices: vec![
+                "NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)".to_owned(),
+            ],
+            min_driver_version: "580.00".to_owned(),
+            min_app_version: APP_VERSION.to_owned(),
+            max_app_version: None,
+            download_url: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            sha256: String::new(),
+            executable: exe.to_owned(),
+            required_files: Vec::new(),
+            signing: SigningInfo {
+                worker_signer: "Yap (Azure Artifact Signing)".to_owned(),
+                third_party_signer: Some("NVIDIA Corporation".to_owned()),
+                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
+                redistribution_note:
+                    "Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A."
+                        .to_owned(),
+            },
+        }),
+        (WHISPER_CUDA_ID, "linux", "x86_64") => Some(RuntimeManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: WHISPER_CUDA_ID.to_owned(),
+            label: "Whisper NVIDIA CUDA runtime".to_owned(),
+            version: format!("{APP_VERSION}-cuda13"),
+            backend: "cuda".to_owned(),
+            platform: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            supported_devices: vec![
+                "NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)".to_owned(),
+            ],
+            min_driver_version: "580.00".to_owned(),
+            min_app_version: APP_VERSION.to_owned(),
+            max_app_version: None,
+            download_url: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            sha256: String::new(),
+            executable: exe.to_owned(),
+            required_files: Vec::new(),
+            signing: SigningInfo {
+                worker_signer: "Yap release build (SHA-256 verified)".to_owned(),
+                third_party_signer: Some("NVIDIA Corporation".to_owned()),
+                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
+                redistribution_note:
+                    "Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A."
+                        .to_owned(),
+            },
+        }),
+        (WHISPER_VULKAN_ID, "windows", "x86_64") => Some(RuntimeManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: WHISPER_VULKAN_ID.to_owned(),
+            label: "Whisper Vulkan GPU runtime".to_owned(),
+            version: format!("{APP_VERSION}-vulkan"),
+            backend: "vulkan".to_owned(),
+            platform: "windows".to_owned(),
+            arch: "x86_64".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            supported_devices: vec![
+                "AMD, Intel, and NVIDIA GPUs with Vulkan 1.2+ drivers".to_owned(),
+            ],
+            min_driver_version: String::new(),
+            min_app_version: APP_VERSION.to_owned(),
+            max_app_version: None,
+            download_url: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            sha256: String::new(),
+            executable: exe.to_owned(),
+            required_files: Vec::new(),
+            signing: SigningInfo {
+                worker_signer: "Yap (Azure Artifact Signing)".to_owned(),
+                third_party_signer: None,
+                license_file: None,
+                redistribution_note:
+                    "Uses the system Vulkan loader (vulkan-1.dll) provided by your GPU driver."
+                        .to_owned(),
+            },
+        }),
+        (WHISPER_VULKAN_ID, "linux", "x86_64") => Some(RuntimeManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: WHISPER_VULKAN_ID.to_owned(),
+            label: "Whisper Vulkan GPU runtime".to_owned(),
+            version: format!("{APP_VERSION}-vulkan"),
+            backend: "vulkan".to_owned(),
+            platform: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            supported_devices: vec![
+                "AMD, Intel, and NVIDIA GPUs with Vulkan 1.2+ drivers".to_owned(),
+            ],
+            min_driver_version: String::new(),
+            min_app_version: APP_VERSION.to_owned(),
+            max_app_version: None,
+            download_url: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            sha256: String::new(),
+            executable: exe.to_owned(),
+            required_files: Vec::new(),
+            signing: SigningInfo {
+                worker_signer: "Yap release build (SHA-256 verified)".to_owned(),
+                third_party_signer: None,
+                license_file: None,
+                redistribution_note:
+                    "Uses the system Vulkan loader (libvulkan.so.1) provided by your GPU driver."
+                        .to_owned(),
+            },
+        }),
+        _ => None,
     }
-    Some(RuntimeManifest {
-        schema_version: MANIFEST_SCHEMA_VERSION,
-        id: WHISPER_CUDA_ID.to_owned(),
-        label: "Whisper NVIDIA CUDA runtime".to_owned(),
-        version: format!("{APP_VERSION}-cuda13"),
-        backend: "cuda".to_owned(),
-        platform: "windows".to_owned(),
-        arch: "x86_64".to_owned(),
-        protocol_version: PROTOCOL_VERSION,
-        supported_devices: vec![
-            "NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)".to_owned(),
-        ],
-        min_driver_version: "580.00".to_owned(),
-        min_app_version: APP_VERSION.to_owned(),
-        max_app_version: None,
-        download_url: String::new(),
-        download_bytes: 0,
-        installed_bytes: 0,
-        sha256: String::new(),
-        executable: WORKER_EXE.to_owned(),
-        required_files: Vec::new(),
-        signing: SigningInfo {
-            worker_signer: "Yap (Azure Artifact Signing)".to_owned(),
-            third_party_signer: Some("NVIDIA Corporation".to_owned()),
-            license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
-            redistribution_note:
-                "Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A."
-                    .to_owned(),
-        },
-    })
+}
+
+/// Built-in metadata for optional GPU runtimes on the current host OS/arch.
+pub fn builtin_manifest(id: &str) -> Option<RuntimeManifest> {
+    builtin_manifest_for_target(id, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Returns the manifest ID specified by `YAP_GPU_RUNTIME_MANIFEST`, if set and valid.
+fn manifest_override_id() -> Option<String> {
+    let path = std::env::var_os(RUNTIME_MANIFEST_ENV)?;
+    let text = fs::read_to_string(&path).ok()?;
+    let manifest: RuntimeManifest =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    is_safe_id(&manifest.id).then_some(manifest.id)
 }
 
 /// Loads the manifest for `id`, checking `YAP_GPU_RUNTIME_MANIFEST` first for
@@ -506,6 +618,24 @@ pub fn resolve_verified_worker_binary(app_data_dir: &Path, id: &str) -> Option<P
     }
 }
 
+/// Resolves the highest-priority installed and verified optional GPU worker
+/// binary (`YAP_GPU_WORKER_PATH` override, then `whisper-cuda`, then
+/// `whisper-vulkan`). Never fails if runtimes are absent or damaged.
+pub fn resolve_any_verified_worker_binary(app_data_dir: &Path) -> Option<PathBuf> {
+    if let Some(override_path) = std::env::var_os(WORKER_PATH_ENV) {
+        let candidate = PathBuf::from(override_path);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    for id in ALL_RUNTIME_IDS {
+        if let Some(path) = resolve_verified_worker_binary(app_data_dir, id) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// Deep SHA-256 verification of every required file in `dir` against `manifest`.
 pub fn verify_directory_hashes(dir: &Path, manifest: &RuntimeManifest) -> Result<(), String> {
     for entry in &manifest.required_files {
@@ -571,7 +701,22 @@ fn available_disk_bytes(dir: &Path) -> Option<u64> {
     (ok != 0).then_some(free_available)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn available_disk_bytes(dir: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut probe = dir;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let c_path = CString::new(probe.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    (rc == 0).then_some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn available_disk_bytes(_dir: &Path) -> Option<u64> {
     None
 }
@@ -740,6 +885,17 @@ pub fn install_runtime(
 
         verify_directory_hashes(&staging, manifest)?;
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exe_path = staging.join(&manifest.executable);
+            let mut perms = fs::metadata(&exe_path)
+                .map_err(|error| error.to_string())?
+                .permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            fs::set_permissions(&exe_path, perms).map_err(|error| error.to_string())?;
+        }
+
         let manifest_json = serde_json::to_string_pretty(manifest)
             .map_err(|error| format!("Could not serialize runtime manifest: {error}"))?;
         fs::write(staging.join(INSTALLED_MANIFEST_FILE), manifest_json)
@@ -873,6 +1029,257 @@ fn parse_nvidia_smi_summary(stdout: &str) -> Option<(String, Option<String>)> {
     None
 }
 
+/// Checks whether the OS Vulkan ICD loader library is present without loading
+/// it into Yap Desktop's main process.
+pub fn vulkan_loader_present() -> bool {
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        system_root.join("System32").join("vulkan-1.dll").is_file()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        [
+            "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+            "/usr/lib64/libvulkan.so.1",
+            "/usr/lib/libvulkan.so.1",
+            "/lib/x86_64-linux-gnu/libvulkan.so.1",
+        ]
+        .iter()
+        .any(|path| Path::new(path).exists())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// Lightweight pre-install probe for a hardware Vulkan GPU on Windows or Linux.
+/// Prefers discrete GPUs over integrated GPUs and ignores CPU software
+/// rasterizers (llvmpipe, SwiftShader, Microsoft Basic Render Driver).
+pub fn probe_vulkan_gpu() -> Option<(String, Option<String>)> {
+    if std::env::consts::OS != "windows" && std::env::consts::OS != "linux" {
+        return None;
+    }
+    if !vulkan_loader_present() {
+        return None;
+    }
+
+    let mut command = std::process::Command::new("vulkaninfo");
+    command.arg("--summary");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Ok(output) = command.output()
+        && output.status.success()
+    {
+        return parse_vulkaninfo_summary(&String::from_utf8_lossy(&output.stdout));
+    }
+
+    // Some minimal driver installs ship the Vulkan loader library without the
+    // optional `vulkaninfo` CLI; let the post-install worker handshake verify
+    // the actual hardware Vulkan devices via `ggml-vulkan`.
+    Some(("Vulkan GPU".to_owned(), None))
+}
+
+fn parse_vulkaninfo_summary(stdout: &str) -> Option<(String, Option<String>)> {
+    struct Entry {
+        name: String,
+        driver: Option<String>,
+        discrete: bool,
+        cpu: bool,
+    }
+
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut current: Option<Entry> = None;
+
+    let flush = |slot: &mut Option<Entry>, out: &mut Vec<Entry>| {
+        if let Some(entry) = slot.take()
+            && !entry.name.is_empty()
+            && !entry.cpu
+            && !is_software_vulkan_device(&entry.name)
+        {
+            out.push(entry);
+        }
+    };
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("GPU") && line.ends_with(':') {
+            flush(&mut current, &mut entries);
+            current = Some(Entry {
+                name: String::new(),
+                driver: None,
+                discrete: false,
+                cpu: false,
+            });
+            continue;
+        }
+        let Some(entry) = current.as_mut() else {
+            continue;
+        };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "deviceName" => entry.name = value.to_owned(),
+            "deviceType" => {
+                if value.contains("DISCRETE_GPU") {
+                    entry.discrete = true;
+                } else if value.contains("TYPE_CPU") {
+                    entry.cpu = true;
+                }
+            }
+            "driverInfo" if !value.is_empty() => entry.driver = Some(value.to_owned()),
+            "driverVersion" if entry.driver.is_none() && !value.is_empty() => {
+                entry.driver = Some(value.to_owned());
+            }
+            _ => {}
+        }
+    }
+    flush(&mut current, &mut entries);
+
+    entries
+        .iter()
+        .find(|entry| entry.discrete)
+        .or_else(|| entries.first())
+        .map(|entry| (entry.name.clone(), entry.driver.clone()))
+}
+
+/// Built-in status reported on Apple Silicon macOS builds compiled with
+/// Whisper Metal in-process (no separate runtime download needed).
+pub fn built_in_metal_status() -> GpuRuntimeStatus {
+    GpuRuntimeStatus {
+        id: "whisper-metal".to_owned(),
+        label: "Apple Metal (built-in)".to_owned(),
+        backend: "metal".to_owned(),
+        platform_supported: true,
+        state: "built_in".to_owned(),
+        available_version: Some(format!("{APP_VERSION}-metal")),
+        installed_version: Some(format!("{APP_VERSION}-metal")),
+        download_bytes: 0,
+        installed_bytes: 0,
+        disk_bytes: 0,
+        downloadable: false,
+        can_remove: false,
+        compatible_gpu_detected: Some(true),
+        detected_gpu: Some("Apple Silicon GPU".to_owned()),
+        min_driver_version: None,
+        supported_devices: vec!["Apple Silicon Macs (Metal)".to_owned()],
+        detail: Some("Built into Yap for macOS — no extra download required.".to_owned()),
+        signing_summary: Some("Included in signed Yap app bundle".to_owned()),
+    }
+}
+
+/// Selects the best GPU runtime status for the current host and acceleration
+/// state. Skips all GPU hardware probing when `probe_hardware` is false
+/// (CPU-only mode).
+pub fn select_runtime_for_host(
+    app_data_dir: &Path,
+    probe_hardware: bool,
+    cached_adapter: Option<(&str, &str, Option<&str>)>,
+) -> Result<GpuRuntimeStatus, String> {
+    if yap_core::speech::compiled_whisper_gpu_backend() == Some("metal") {
+        return Ok(built_in_metal_status());
+    }
+
+    // If a local staging manifest override is active, show that runtime.
+    if let Some(override_id) = manifest_override_id() {
+        let probed = if !probe_hardware {
+            None
+        } else if let Some((backend, name, driver)) = cached_adapter
+            && ((override_id == WHISPER_CUDA_ID && backend == "cuda")
+                || (override_id == WHISPER_VULKAN_ID && backend == "vulkan"))
+        {
+            Some(Some((name.to_owned(), driver.map(str::to_owned))))
+        } else if override_id == WHISPER_VULKAN_ID {
+            Some(probe_vulkan_gpu())
+        } else {
+            Some(probe_nvidia_gpu())
+        };
+        let probed_ref = probed
+            .as_ref()
+            .map(|opt| opt.as_ref().map(|(n, d)| (n.as_str(), d.as_deref())));
+        return status_for(app_data_dir, &override_id, probed_ref);
+    }
+
+    // Prefer an already-installed, external, or damaged runtime so the user can
+    // see its storage/status or repair/remove it even in CPU-only mode.
+    for id in ALL_RUNTIME_IDS {
+        if !matches!(
+            inspect_installed(app_data_dir, id),
+            InstalledRuntimeState::NotInstalled
+        ) {
+            let probed = if !probe_hardware {
+                None
+            } else if let Some((backend, name, driver)) = cached_adapter
+                && ((*id == WHISPER_CUDA_ID && backend == "cuda")
+                    || (*id == WHISPER_VULKAN_ID && backend == "vulkan"))
+            {
+                Some(Some((name.to_owned(), driver.map(str::to_owned))))
+            } else if *id == WHISPER_VULKAN_ID {
+                Some(probe_vulkan_gpu())
+            } else {
+                Some(probe_nvidia_gpu())
+            };
+            let probed_ref = probed
+                .as_ref()
+                .map(|opt| opt.as_ref().map(|(n, d)| (n.as_str(), d.as_deref())));
+            return status_for(app_data_dir, id, probed_ref);
+        }
+    }
+
+    if !probe_hardware {
+        return status_for(app_data_dir, WHISPER_CUDA_ID, None);
+    }
+
+    // No runtime installed yet: probe NVIDIA first (CUDA), then Vulkan
+    // (AMD / Intel / NVIDIA fallback).
+    let nvidia = match cached_adapter {
+        Some(("cuda", name, driver)) => Some((name.to_owned(), driver.map(str::to_owned))),
+        _ => probe_nvidia_gpu(),
+    };
+    if let Some((name, driver)) = nvidia {
+        let cuda_status = status_for(
+            app_data_dir,
+            WHISPER_CUDA_ID,
+            Some(Some((name.as_str(), driver.as_deref()))),
+        )?;
+        // If CUDA is supported/compatible (or downloadable), offer CUDA first.
+        if cuda_status.compatible_gpu_detected != Some(false) {
+            return Ok(cuda_status);
+        }
+        // NVIDIA GPU has an older driver than CUDA 13 requires; fall back to
+        // Vulkan if a Vulkan runtime is downloadable, otherwise report the
+        // CUDA driver-version detail clearly.
+        if let Some((vk_name, vk_driver)) = probe_vulkan_gpu() {
+            let vk_status = status_for(
+                app_data_dir,
+                WHISPER_VULKAN_ID,
+                Some(Some((vk_name.as_str(), vk_driver.as_deref()))),
+            )?;
+            if vk_status.downloadable {
+                return Ok(vk_status);
+            }
+        }
+        return Ok(cuda_status);
+    }
+
+    let vulkan = match cached_adapter {
+        Some(("vulkan", name, driver)) => Some((name.to_owned(), driver.map(str::to_owned))),
+        _ => probe_vulkan_gpu(),
+    };
+    let vulkan_ref = vulkan.as_ref().map(|(n, d)| (n.as_str(), d.as_deref()));
+    status_for(app_data_dir, WHISPER_VULKAN_ID, Some(vulkan_ref))
+}
+
 /// User-facing summary returned to Settings UI for managing optional GPU runtimes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -937,7 +1344,12 @@ pub fn status_for(
     let detected_driver = probed_gpu.and_then(|gpu| gpu).and_then(|(_, drv)| drv);
     let no_gpu_found = matches!(probed_gpu, Some(None));
     let compat_err = if no_gpu_found {
-        Some("No compatible NVIDIA GPU detected.".to_owned())
+        let msg = match manifest.backend.as_str() {
+            "cuda" => "No compatible NVIDIA GPU detected.",
+            "vulkan" => "No compatible Vulkan GPU detected.",
+            _ => "No compatible GPU detected.",
+        };
+        Some(msg.to_owned())
     } else {
         manifest
             .check_compatibility(
@@ -1057,8 +1469,10 @@ pub fn status_for(
         InstalledRuntimeState::NotInstalled => {
             let detail = if !platform_supported {
                 Some(format!(
-                    "Optional CUDA runtime is for {}/{} only.",
-                    manifest.platform, manifest.arch
+                    "Optional {} runtime is for {}/{} only.",
+                    manifest.backend.to_ascii_uppercase(),
+                    manifest.platform,
+                    manifest.arch
                 ))
             } else if let Some(err) = compat_err {
                 Some(err)
@@ -1651,6 +2065,107 @@ mod tests {
             fs::read(&sentinel_cpu_model).unwrap(),
             b"keep-cpu-models-intact"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builtin_manifests_cover_windows_and_linux_cuda_and_vulkan() {
+        let win_cuda = builtin_manifest_for_target(WHISPER_CUDA_ID, "windows", "x86_64").unwrap();
+        assert_eq!(win_cuda.backend, "cuda");
+        assert_eq!(win_cuda.executable, "yap-gpu-worker.exe");
+
+        let lin_cuda = builtin_manifest_for_target(WHISPER_CUDA_ID, "linux", "x86_64").unwrap();
+        assert_eq!(lin_cuda.backend, "cuda");
+        assert_eq!(lin_cuda.executable, "yap-gpu-worker");
+
+        let win_vk = builtin_manifest_for_target(WHISPER_VULKAN_ID, "windows", "x86_64").unwrap();
+        assert_eq!(win_vk.backend, "vulkan");
+        assert!(win_vk.signing.third_party_signer.is_none());
+
+        let lin_vk = builtin_manifest_for_target(WHISPER_VULKAN_ID, "linux", "x86_64").unwrap();
+        assert_eq!(lin_vk.backend, "vulkan");
+        assert_eq!(lin_vk.executable, "yap-gpu-worker");
+
+        assert!(builtin_manifest_for_target(WHISPER_CUDA_ID, "macos", "aarch64").is_none());
+    }
+
+    #[test]
+    fn parses_vulkaninfo_summary_prefers_discrete_and_rejects_software_cpu() {
+        let sample = "\
+Devices:
+========
+GPU0:
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU
+\tdeviceName         = llvmpipe (LLVM 17.0.6, 256 bits)
+\tdriverInfo         = Mesa 24.0.0
+GPU1:
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+\tdeviceName         = Intel(R) UHD Graphics 770
+\tdriverVersion      = 31.0.101.5186
+GPU2:
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+\tdeviceName         = AMD Radeon RX 7900 XTX
+\tdriverInfo         = Mesa 24.1.0 (RADV NAVI31)
+";
+        let (name, driver) = parse_vulkaninfo_summary(sample).unwrap();
+        assert_eq!(name, "AMD Radeon RX 7900 XTX");
+        assert_eq!(driver.as_deref(), Some("Mesa 24.1.0 (RADV NAVI31)"));
+
+        let cpu_only = "\
+Devices:
+========
+GPU0:
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU
+\tdeviceName         = SwiftShader Device (Subzero)
+";
+        assert!(parse_vulkaninfo_summary(cpu_only).is_none());
+
+        let igpu_only = "\
+Devices:
+========
+GPU0:
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+\tdeviceName         = Intel(R) Iris(R) Xe Graphics
+\tdriverVersion      = 31.0.101.5186
+";
+        let (igpu_name, igpu_drv) = parse_vulkaninfo_summary(igpu_only).unwrap();
+        assert_eq!(igpu_name, "Intel(R) Iris(R) Xe Graphics");
+        assert_eq!(igpu_drv.as_deref(), Some("31.0.101.5186"));
+    }
+
+    #[test]
+    fn resolve_any_verified_worker_finds_vulkan_when_cuda_is_absent() {
+        let root = temp_root("resolve-any");
+        let app_data = root.join("appdata");
+        let (_, mut manifest) = build_test_package(
+            &root,
+            "0.2.7-vulkan",
+            &[(WORKER_EXE, b"fake-vulkan-worker-binary")],
+            None,
+        );
+        manifest.id = WHISPER_VULKAN_ID.to_owned();
+        manifest.backend = "vulkan".to_owned();
+        manifest.min_driver_version = String::new();
+        manifest.signing.third_party_signer = None;
+        manifest.signing.license_file = None;
+
+        install_runtime(
+            &app_data,
+            &manifest,
+            true,
+            &AtomicBool::new(false),
+            |_| {},
+            || {},
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        let found = resolve_any_verified_worker_binary(&app_data).unwrap();
+        assert!(found.to_string_lossy().contains(WHISPER_VULKAN_ID));
+        let status = select_runtime_for_host(&app_data, false, None).unwrap();
+        assert_eq!(status.id, WHISPER_VULKAN_ID);
+        assert_eq!(status.backend, "vulkan");
+        assert_eq!(status.state, "installed");
         let _ = fs::remove_dir_all(&root);
     }
 }

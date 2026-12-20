@@ -4,8 +4,62 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
-use super::{Acceleration, ExecutionInfo, SpeechProvider, Transcript};
+use super::{
+    Acceleration, ExecutionInfo, SpeechProvider, Transcript, compiled_whisper_gpu_backend,
+};
 use crate::{Result, SpeechError};
+
+#[cfg(feature = "whisper-metal")]
+mod metal_evidence {
+    use std::sync::{Mutex, Once};
+
+    use crate::worker_protocol::BackendEvidence;
+
+    static EVIDENCE: Mutex<BackendEvidence> = Mutex::new(BackendEvidence::new());
+    static LOGGER_INIT: Once = Once::new();
+
+    struct MetalLogger;
+
+    impl log::Log for MetalLogger {
+        fn enabled(&self, _metadata: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            let message = format!("{}", record.args());
+            if let Ok(mut evidence) = EVIDENCE.lock() {
+                evidence.observe_line(&message);
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    static LOGGER: MetalLogger = MetalLogger;
+
+    pub fn prepare_for_load() {
+        LOGGER_INIT.call_once(|| {
+            if log::set_logger(&LOGGER).is_ok() {
+                log::set_max_level(log::LevelFilter::Info);
+            }
+        });
+        if let Ok(mut evidence) = EVIDENCE.lock() {
+            evidence.reset_for_load();
+        }
+    }
+
+    pub fn resolve(gpu_device: Option<u32>) -> super::ExecutionInfo {
+        let Ok(evidence) = EVIDENCE.lock() else {
+            return super::ExecutionInfo {
+                backend: "metal".to_owned(),
+                device: "Apple Metal".to_owned(),
+                verified: false,
+                note: None,
+            };
+        };
+        evidence.resolve("metal", gpu_device, &[])
+    }
+}
 
 unsafe extern "C" fn whisper_abort(user_data: *mut c_void) -> bool {
     if user_data.is_null() {
@@ -36,10 +90,13 @@ impl LocalWhisper {
             ));
         }
 
+        #[cfg(feature = "whisper-metal")]
+        metal_evidence::prepare_for_load();
+
         whisper_rs::install_logging_hooks();
-        let cuda_compiled = cfg!(feature = "whisper-cuda");
-        let use_gpu =
-            cuda_compiled && matches!(acceleration, Acceleration::Auto | Acceleration::Gpu);
+        let compiled_backend = compiled_whisper_gpu_backend();
+        let use_gpu = compiled_backend.is_some()
+            && matches!(acceleration, Acceleration::Auto | Acceleration::Gpu);
         let mut params = WhisperContextParameters::default();
         // whisper-rs enables GPU by default when compiled with GPU support;
         // always select the compute mode explicitly.
@@ -53,20 +110,47 @@ impl LocalWhisper {
         let context = WhisperContext::new_with_params(artifact, params)
             .map_err(|error| SpeechError::Inference(error.to_string()))?;
 
-        let execution = if use_gpu {
-            let index = gpu_device.unwrap_or(0);
-            ExecutionInfo {
-                backend: "cuda".to_owned(),
-                device: format!("CUDA{index}"),
-                // Verification requires native backend evidence (e.g. from the worker's log capture).
-                verified: false,
-                note: None,
+        let execution = if let Some(backend) = compiled_backend.filter(|_| use_gpu) {
+            #[cfg(feature = "whisper-metal")]
+            if backend == "metal" {
+                metal_evidence::resolve(gpu_device)
+            } else {
+                let index = gpu_device.unwrap_or(0);
+                let device = match backend {
+                    "cuda" => format!("CUDA{index}"),
+                    "vulkan" => format!("Vulkan{index}"),
+                    other => format!("{other}{index}"),
+                };
+                ExecutionInfo {
+                    backend: backend.to_owned(),
+                    device,
+                    // Verification requires native backend evidence (e.g. from the worker's log capture).
+                    verified: false,
+                    note: None,
+                }
+            }
+            #[cfg(not(feature = "whisper-metal"))]
+            {
+                let index = gpu_device.unwrap_or(0);
+                let device = match backend {
+                    "cuda" => format!("CUDA{index}"),
+                    "vulkan" => format!("Vulkan{index}"),
+                    "metal" => "Apple Metal".to_owned(),
+                    other => format!("{other}{index}"),
+                };
+                ExecutionInfo {
+                    backend: backend.to_owned(),
+                    device,
+                    // Verification requires native backend evidence (e.g. from the worker's log capture).
+                    verified: false,
+                    note: None,
+                }
             }
         } else {
             let note = match acceleration {
                 Acceleration::Cpu => None,
                 Acceleration::Auto | Acceleration::Gpu => {
-                    Some("CUDA backend is not enabled in this binary".to_owned())
+                    Some("No in-process GPU backend is enabled in this binary".to_owned())
                 }
             };
             ExecutionInfo::cpu(true, note)

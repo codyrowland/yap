@@ -90,8 +90,8 @@ jobs:
             throw 'Installed application executable missing'
           }
 
-          # Keep optional GPU worker and CUDA libraries out of the base installer.
-          $forbidden = $installed | Where-Object { $_.Name -match '^(yap-gpu-worker\.exe|cublas.*\.dll|cudart.*\.dll|nvcuda.*\.dll)$' }
+          # Keep optional GPU worker and CUDA/Vulkan libraries out of the base installer.
+          $forbidden = $installed | Where-Object { $_.Name -match '^(yap-gpu-worker\.exe|cublas.*\.dll|cudart.*\.dll|nvcuda.*\.dll|vulkan-1\.dll)$' }
           if ($forbidden) {
             throw "Base installer must not bundle GPU runtime files: $($forbidden.Name -join ', ')"
           }
@@ -122,10 +122,12 @@ jobs:
             arch: arm64
             tauri-cli: cargo-tauri-aarch64-apple-darwin.zip
             tauri-cli-sha256: f71a34ada728ca2d1a51c28d6d21639e1e080898ec69ec8d49c5da3b7e8bc1be
+            cargo-features: --features whisper-metal
           - runner: macos-15-intel
             arch: x64
             tauri-cli: cargo-tauri-x86_64-apple-darwin.zip
             tauri-cli-sha256: 164d184c0e50800dcae7bb31f0815066ebd27efc3e3bb73117974bcd2e982192
+            cargo-features: ""
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -169,7 +171,7 @@ jobs:
 
       - name: Build, sign, and notarize
         working-directory: app/src-tauri
-        run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
+        run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked ${{ matrix.cargo-features }}
 
       - name: Name updater bundle by architecture
         run: |
@@ -237,6 +239,14 @@ jobs:
           appdir=$(ls -d app/src-tauri/target/release/bundle/appimage/*.AppDir)
           ldd "$appdir/usr/bin/yap-app" | grep -E 'libsherpa-onnx-c-api.so => .*AppDir/usr/(bin/\.\./)?lib/'
           ldd "$appdir/usr/bin/yap-app" | grep -E 'libonnxruntime.so => .*AppDir/usr/(bin/\.\./)?lib/'
+          if ldd "$appdir/usr/bin/yap-app" | grep -Eiq 'libcublas|libcudart|libcuda|libvulkan'; then
+            echo '::error::Base Linux AppImage must not link CUDA or Vulkan libraries'
+            exit 1
+          fi
+          if find "$appdir" -name 'yap-gpu-worker*' -o -name 'libcublas*' -o -name 'libcudart*' | grep -q .; then
+            echo '::error::Base Linux AppImage must not bundle optional GPU runtime files'
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

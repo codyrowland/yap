@@ -11,6 +11,8 @@ tauri-build = { version = "=2.7.2", features = [] }
 default = ["local-whisper", "local-sherpa"]
 local-whisper = ["yap-core/local-whisper"]
 whisper-cuda = ["local-whisper", "yap-core/whisper-cuda"]
+whisper-vulkan = ["local-whisper", "yap-core/whisper-vulkan"]
+whisper-metal = ["local-whisper", "yap-core/whisper-metal"]
 local-sherpa = ["yap-core/local-sherpa"]
 input-test = []
 

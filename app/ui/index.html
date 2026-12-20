@@ -754,6 +754,11 @@
       }
 
       const controls = [];
+      // Built-in backends (such as Apple Silicon Metal) require no extra download.
+      if (gpuRuntime.state === 'built_in') {
+        inline.hidden = true;
+        return;
+      }
       // Only show an explicit install/retry button when the user already has
       // GPU/Auto selected and an automatic install hasn't run (or failed/updated).
       if (mode !== 'cpu' && gpuRuntime.downloadable && gpuRuntime.state !== 'installed' && gpuRuntime.state !== 'external') {
@@ -818,21 +823,22 @@
       const activeRuntimeDownload = downloads.active && gpuRuntime && downloads.active.id === `runtime:${gpuRuntime.id}`;
       let line = '';
       if (activeRuntimeDownload) {
-        const gpuLabel = gpuRuntime.detectedGpu ? `${gpuRuntime.detectedGpu} detected` : 'NVIDIA GPU detected';
-        line = `${gpuLabel} · Installing optional CUDA runtime (${formatBytes(gpuRuntime.downloadBytes)} download)…`;
+        const runtimeBackend = (gpuRuntime.backend || 'gpu').toUpperCase();
+        const gpuLabel = gpuRuntime.detectedGpu ? `${gpuRuntime.detectedGpu} detected` : 'Compatible GPU detected';
+        line = `${gpuLabel} · Installing optional ${runtimeBackend} runtime (${formatBytes(gpuRuntime.downloadBytes)} download)…`;
       } else if (accelStatus.activeBackend && accelStatus.activeBackend !== 'cpu') {
         const badge = accelStatus.verified ? `${backend} acceleration active` : `${backend} (unverified)`;
         line = `${device} · ${badge}`;
       } else if (mode === 'cpu') {
-        line = accelStatus.workerInstalled
-          ? 'CPU only · Optional GPU runtime installed (idle).'
-          : 'CPU only · Optional GPU acceleration is off.';
+        line = gpuRuntime && gpuRuntime.state === 'built_in'
+          ? 'CPU only · Built-in GPU acceleration is off.'
+          : accelStatus.workerInstalled
+            ? 'CPU only · Optional GPU runtime installed (idle).'
+            : 'CPU only · Optional GPU acceleration is off.';
       } else {
         line = 'CPU active';
-        if (gpuRuntime && gpuRuntime.detail) line += ` · ${gpuRuntime.detail}`;
-      }
-      if (!activeRuntimeDownload && accelStatus.fallbackReason && (!gpuRuntime || !gpuRuntime.detail)) {
-        line += ` · ${accelStatus.fallbackReason}`;
+        if (accelStatus.fallbackReason) line += ` · ${accelStatus.fallbackReason}`;
+        else if (gpuRuntime && gpuRuntime.detail) line += ` · ${gpuRuntime.detail}`;
       }
       statusEl.textContent = line;
 

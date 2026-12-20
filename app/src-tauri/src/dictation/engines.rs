@@ -68,14 +68,24 @@ fn spawn_helper_worker(
                 .map(Stdio::from)
                 .unwrap_or_else(|_| Stdio::null()),
         );
-    // Keep worker-specific CUDA/cuBLAS DLLs isolated to the worker process by
-    // prepending only the worker's runtime folder to its child PATH.
+    // Keep worker-specific GPU libraries isolated to the worker process by
+    // prepending only the worker's runtime folder to its child library search path.
     let mut paths = vec![runtime_dir.to_path_buf()];
     if let Some(existing) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&existing));
     }
     if let Ok(joined) = std::env::join_paths(paths) {
         command.env("PATH", joined);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut ld_paths = vec![runtime_dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+            ld_paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(ld_paths) {
+            command.env("LD_LIBRARY_PATH", joined);
+        }
     }
 
     let mut process = HelperProcess::spawn(command)
@@ -148,9 +158,71 @@ impl Engines {
             match speech {
                 SpeechConfig::Local {
                     engine: LocalEngine::Whisper,
+                    artifact,
                     acceleration,
                     ..
                 } if *acceleration != Acceleration::Cpu => {
+                    // Platforms with a built-in system GPU backend (such as
+                    // Apple Silicon macOS with `whisper-metal`) run directly
+                    // in-process with automatic CPU fallback and native log
+                    // verification, needing no separate runtime download.
+                    if let Some(in_process_backend) =
+                        yap_core::speech::compiled_whisper_gpu_backend()
+                    {
+                        let loaded = speech::load_local_config(speech, language).or_else(|err| {
+                            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Err(err);
+                            }
+                            let cpu_config = SpeechConfig::local_with_acceleration(
+                                artifact.clone(),
+                                Acceleration::Cpu,
+                                None,
+                            );
+                            let provider = speech::load_local_config(&cpu_config, language)?;
+                            manager.set_status(AccelerationStatus::cpu(
+                                *acceleration,
+                                true,
+                                Some(format!(
+                                    "{} failed to initialize ({err}); using CPU",
+                                    in_process_backend.to_ascii_uppercase()
+                                )),
+                            ));
+                            Ok(provider)
+                        });
+                        let provider = loaded.map_err(|error| error.to_string())?;
+                        let exec = provider.execution_info();
+                        let runtime_ver = if exec.backend == "cpu" {
+                            "cpu".to_owned()
+                        } else {
+                            format!("whisper-{}-builtin", exec.backend)
+                        };
+                        if exec.backend != "cpu" {
+                            manager.set_status(AccelerationStatus {
+                                requested: *acceleration,
+                                active_backend: exec.backend.clone(),
+                                active_device: exec.device.clone(),
+                                verified: exec.verified,
+                                worker_installed: true,
+                                adapters: Vec::new(),
+                                runtime_version: Some(runtime_ver.clone()),
+                                fallback_reason: exec.note.clone(),
+                            });
+                        } else if exec.note.is_some() {
+                            manager.set_status(AccelerationStatus::cpu(
+                                *acceleration,
+                                true,
+                                exec.note.clone(),
+                            ));
+                        }
+                        let key = EngineCacheKey::new(
+                            speech.clone(),
+                            language.map(str::to_owned),
+                            &exec,
+                            runtime_ver,
+                        );
+                        return Ok((key, provider));
+                    }
+
                     let cpu_loader: CpuLoader =
                         Arc::new(|cpu_config, lang| speech::load_local_config(cpu_config, lang));
                     let (provider, key) = WorkerSpeechProvider::load(

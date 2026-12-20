@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use tauri::{AppHandle, Emitter, Manager, State};
-use yap_app::gpu_runtime::{self, GpuRuntimeStatus, InstallPhase, WHISPER_CUDA_ID};
+use yap_app::gpu_runtime::{self, GpuRuntimeStatus, InstallPhase};
 use yap_app::settings::Settings;
 use yap_app::speech::Acceleration;
 
@@ -23,27 +23,19 @@ pub fn gpu_runtime_status(
     let data_dir = app_data_dir(&app)?;
     let acceleration = settings.get().acceleration;
     if acceleration == Acceleration::Cpu {
-        // CPU-only mode skips GPU probing completely.
-        return gpu_runtime::status_for(&data_dir, WHISPER_CUDA_ID, None);
+        // CPU-only mode skips GPU hardware probing completely.
+        return gpu_runtime::select_runtime_for_host(&data_dir, false, None);
     }
 
     let accel = engines.acceleration_status();
-    if let Some(adapter) = accel.adapters.first() {
-        return gpu_runtime::status_for(
-            &data_dir,
-            WHISPER_CUDA_ID,
-            Some(Some((
-                adapter.name.as_str(),
-                adapter.driver_version.as_deref(),
-            ))),
-        );
-    }
-
-    let probed = gpu_runtime::probe_nvidia_gpu();
-    let probed_ref = probed
-        .as_ref()
-        .map(|(name, driver)| (name.as_str(), driver.as_deref()));
-    gpu_runtime::status_for(&data_dir, WHISPER_CUDA_ID, Some(probed_ref))
+    let cached = accel.adapters.first().map(|adapter| {
+        (
+            adapter.backend.as_str(),
+            adapter.name.as_str(),
+            adapter.driver_version.as_deref(),
+        )
+    });
+    gpu_runtime::select_runtime_for_host(&data_dir, true, cached)
 }
 
 /// Downloads, verifies, extracts into a staging folder, atomically activates,
@@ -68,6 +60,16 @@ pub fn install_gpu_runtime(
     if manifest.backend == "cuda" {
         let Some((_, driver)) = gpu_runtime::probe_nvidia_gpu() else {
             return Err("No compatible NVIDIA GPU was detected on this computer".to_owned());
+        };
+        manifest.check_compatibility(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            gpu_runtime::APP_VERSION,
+            driver.as_deref(),
+        )?;
+    } else if manifest.backend == "vulkan" {
+        let Some((_, driver)) = gpu_runtime::probe_vulkan_gpu() else {
+            return Err("No compatible Vulkan GPU was detected on this computer".to_owned());
         };
         manifest.check_compatibility(
             std::env::consts::OS,
@@ -151,6 +153,12 @@ pub fn install_gpu_runtime(
             |activated_dir| {
                 let handshake =
                     Engines::probe_runtime_dir(&data_for_probe, activated_dir, &exe_for_probe)?;
+                if handshake.backend != "cpu" && handshake.adapters.is_empty() {
+                    return Err(format!(
+                        "No compatible {} GPU adapter was detected by the worker",
+                        handshake.backend.to_ascii_uppercase()
+                    ));
+                }
                 if !min_driver.is_empty()
                     && let Some(driver) = handshake
                         .adapters

@@ -7,12 +7,15 @@ edition = "2024"
 default = []
 local-whisper = ["dep:whisper-rs"]
 whisper-cuda = ["local-whisper", "whisper-rs/cuda"]
+whisper-vulkan = ["local-whisper", "whisper-rs/vulkan"]
+whisper-metal = ["local-whisper", "whisper-rs/metal", "whisper-rs/log_backend", "dep:log"]
 local-sherpa = ["dep:sherpa-onnx"]
 remote = ["dep:reqwest", "reqwest/multipart", "dep:serde_json"]
 downloads = ["dep:reqwest", "dep:sha2", "dep:tar", "dep:bzip2", "dep:zip"]
 
 [dependencies]
 bzip2 = { version = "=0.6.1", optional = true }
+log = { version = "0.4", optional = true }
 reqwest = { optional = true, version = "=0.13.5", default-features = false, features = ["blocking", "rustls"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", optional = true }

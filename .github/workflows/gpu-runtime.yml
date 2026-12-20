@@ -41,7 +41,7 @@ jobs:
         run: |
           $arch = '${{ inputs.cuda_architectures }}'
           if (-not $arch) { $arch = '75;80;86;89;120' }
-          app/src-tauri/windows/package-gpu-runtime.ps1 -Signed -CudaArchitectures $arch
+          app/src-tauri/windows/package-gpu-runtime.ps1 -Backend cuda -Signed -CudaArchitectures $arch
 
       - uses: actions/upload-artifact@v4
         with:
@@ -49,5 +49,99 @@ jobs:
           path: |
             crates/yap-gpu-worker/target/dist/yap-gpu-worker-whisper-cuda-windows-x64.zip
             crates/yap-gpu-worker/target/dist/yap-gpu-runtime-whisper-cuda-windows-x64.json
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-whisper-vulkan:
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARTIFACT_SIGNING_ENDPOINT: https://wus2.codesigning.azure.net/
+      ARTIFACT_SIGNING_ACCOUNT: Yap
+      ARTIFACT_SIGNING_PROFILE: yap-public
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.2.1
+        with:
+          version: "1.4.309.0"
+
+      - name: Log in to Azure
+        uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
+        with:
+          client-id: f62486f5-c290-4f2a-887d-6584f90997d9
+          tenant-id: 9540a51e-5fdf-4988-b964-070a537202d5
+          subscription-id: 31781dda-89fe-4e98-a62d-7dbf73c0ac41
+
+      - name: Build, sign, and package Whisper Vulkan worker runtime
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend vulkan -Signed
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yap-gpu-runtime-whisper-vulkan-windows-x64
+          path: |
+            crates/yap-gpu-worker/target/dist/yap-gpu-worker-whisper-vulkan-windows-x64.zip
+            crates/yap-gpu-worker/target/dist/yap-gpu-runtime-whisper-vulkan-windows-x64.json
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-whisper-cuda:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang jq zip
+
+      - name: Install CUDA Toolkit (nvcc + cuBLAS)
+        uses: Jimver/cuda-toolkit@v0.2.28
+        with:
+          cuda: "13.0.0"
+          sub-packages: '["nvcc", "cublas", "cublas_dev", "cudart"]'
+
+      - name: Build and package Linux Whisper CUDA worker runtime
+        run: |
+          arch="${{ inputs.cuda_architectures }}"
+          if [[ -z "$arch" ]]; then arch="75;80;86;89;120"; fi
+          bash app/src-tauri/linux/package-gpu-runtime.sh --backend cuda --cuda-architectures "$arch"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yap-gpu-runtime-whisper-cuda-linux-x64
+          path: |
+            crates/yap-gpu-worker/target/dist/yap-gpu-worker-whisper-cuda-linux-x64.zip
+            crates/yap-gpu-worker/target/dist/yap-gpu-runtime-whisper-cuda-linux-x64.json
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-whisper-vulkan:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies and Vulkan headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang jq zip libvulkan-dev glslc
+
+      - name: Build and package Linux Whisper Vulkan worker runtime
+        run: bash app/src-tauri/linux/package-gpu-runtime.sh --backend vulkan
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yap-gpu-runtime-whisper-vulkan-linux-x64
+          path: |
+            crates/yap-gpu-worker/target/dist/yap-gpu-worker-whisper-vulkan-linux-x64.zip
+            crates/yap-gpu-worker/target/dist/yap-gpu-runtime-whisper-vulkan-linux-x64.json
           if-no-files-found: error
           retention-days: 14
