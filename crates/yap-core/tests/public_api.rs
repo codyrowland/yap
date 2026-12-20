@@ -23,7 +23,10 @@ fn local_paths_select_the_correct_provider_without_loading_weights() {
         let expected = match model.family {
             models::Family::Whisper => LocalEngine::Whisper,
             models::Family::Nemotron => LocalEngine::SherpaStreaming,
-            models::Family::Parakeet | models::Family::Moonshine => LocalEngine::SherpaOffline,
+            models::Family::Parakeet
+            | models::Family::FluidVoice
+            | models::Family::Cohere
+            | models::Family::Moonshine => LocalEngine::SherpaOffline,
         };
         assert_eq!(engine, expected);
     }

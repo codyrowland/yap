@@ -114,7 +114,9 @@ impl SpeechConfig {
             |model| model.id.to_owned(),
         );
         let engine = match model.map(|model| model.family) {
-            Some(Family::Parakeet | Family::Moonshine) => LocalEngine::SherpaOffline,
+            Some(Family::Parakeet | Family::FluidVoice | Family::Cohere | Family::Moonshine) => {
+                LocalEngine::SherpaOffline
+            }
             Some(Family::Nemotron) => LocalEngine::SherpaStreaming,
             // Unknown files are treated as whisper.cpp models.
             Some(Family::Whisper) | None => LocalEngine::Whisper,
@@ -244,6 +246,7 @@ pub fn load_local_config(
                 family,
                 model_id.clone(),
                 artifact,
+                language,
                 *acceleration,
             )?))
         }

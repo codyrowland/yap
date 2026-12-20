@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sherpa_onnx::{
-    OfflineMoonshineModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
-    OfflineTransducerModelConfig, OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
-    OnlineTransducerModelConfig,
+    OfflineCohereTranscribeModelConfig, OfflineMoonshineModelConfig, OfflineRecognizer,
+    OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineRecognizer,
+    OnlineRecognizerConfig, OnlineStream, OnlineTransducerModelConfig,
 };
 
 use super::stream_input::StreamInput;
@@ -153,9 +153,75 @@ fn file(folder: &Path, name: &str) -> Option<String> {
     Some(folder.join(name).to_string_lossy().into_owned())
 }
 
+/// The 14 ISO-639-1 language codes supported by Cohere Transcribe.
+const COHERE_LANGUAGES: &[&str] = &[
+    "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CohereLayout {
+    V1,
+    V2,
+}
+
+fn detect_cohere_layout(folder: &Path) -> Result<CohereLayout> {
+    if !folder.join("tokens.txt").is_file() {
+        return Err(SpeechError::ModelNotFound(
+            "The Cohere Transcribe model is incomplete (tokens.txt is missing)".to_owned(),
+        ));
+    }
+    if folder.join("cohere-encoder.int8.onnx").is_file()
+        && folder.join("cohere-decoder.int8.onnx").is_file()
+    {
+        return Ok(CohereLayout::V2);
+    }
+    if folder.join("encoder.int8.onnx").is_file()
+        && folder.join("encoder.int8.onnx.data").is_file()
+        && folder.join("decoder.int8.onnx").is_file()
+    {
+        return Ok(CohereLayout::V1);
+    }
+    let missing = if !folder.join("encoder.int8.onnx").is_file() {
+        "encoder.int8.onnx"
+    } else if !folder.join("encoder.int8.onnx.data").is_file() {
+        "encoder.int8.onnx.data"
+    } else {
+        "decoder.int8.onnx"
+    };
+    Err(SpeechError::ModelNotFound(format!(
+        "The Cohere Transcribe model is incomplete ({missing} is missing)"
+    )))
+}
+
+fn resolve_cohere_language(layout: CohereLayout, language: Option<&str>) -> Result<String> {
+    let Some(raw) = language.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(match layout {
+            // Cohere Transcribe v1 requires an explicit language code.
+            CohereLayout::V1 => "en".to_owned(),
+            CohereLayout::V2 => "auto".to_owned(),
+        });
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower == "auto" {
+        return Ok(match layout {
+            CohereLayout::V1 => "en".to_owned(),
+            CohereLayout::V2 => "auto".to_owned(),
+        });
+    }
+    let base = lower.split(['-', '_']).next().unwrap_or(&lower);
+    if COHERE_LANGUAGES.contains(&base) {
+        return Ok(base.to_owned());
+    }
+    Err(SpeechError::InvalidConfig(format!(
+        "Cohere Transcribe does not support language '{raw}' (supported: {})",
+        COHERE_LANGUAGES.join(", ")
+    )))
+}
+
 pub(super) struct OfflineSherpa {
     recognizer: OfflineRecognizer,
     model_id: String,
+    cohere_language: Option<String>,
     execution: ExecutionInfo,
 }
 
@@ -164,9 +230,12 @@ impl OfflineSherpa {
         family: Family,
         model_id: String,
         folder: &Path,
+        language: Option<&str>,
         acceleration: Acceleration,
     ) -> Result<Self> {
         let mut config = OfflineRecognizerConfig::default();
+        let mut tokens_name = "tokens.txt";
+        let mut cohere_language = None;
         let layout = match family {
             Family::Parakeet => {
                 let layout = detect_transducer_layout(family, folder)?;
@@ -186,6 +255,38 @@ impl OfflineSherpa {
                 config.model_config.model_type = Some("nemo_transducer".to_owned());
                 Some(layout)
             }
+            Family::FluidVoice => {
+                check_folder(family, folder)?;
+                config.model_config.transducer = OfflineTransducerModelConfig {
+                    encoder: file(folder, "encoder-model.int8.onnx"),
+                    decoder: file(folder, "decoder.int8.onnx"),
+                    joiner: file(folder, "joiner.int8.onnx"),
+                };
+                config.model_config.model_type = Some("nemo_transducer".to_owned());
+                tokens_name = "vocab.txt";
+                Some(TransducerLayout::Int8)
+            }
+            Family::Cohere => {
+                let cohere_layout = detect_cohere_layout(folder)?;
+                let lang = resolve_cohere_language(cohere_layout, language)?;
+                let (encoder, decoder, use_v1_flags) = match cohere_layout {
+                    CohereLayout::V1 => ("encoder.int8.onnx", "decoder.int8.onnx", true),
+                    CohereLayout::V2 => (
+                        "cohere-encoder.int8.onnx",
+                        "cohere-decoder.int8.onnx",
+                        false,
+                    ),
+                };
+                config.model_config.cohere_transcribe = OfflineCohereTranscribeModelConfig {
+                    encoder: file(folder, encoder),
+                    decoder: file(folder, decoder),
+                    language: Some(lang.clone()),
+                    use_punct: use_v1_flags,
+                    use_itn: use_v1_flags,
+                };
+                cohere_language = Some(lang);
+                None
+            }
             Family::Moonshine => {
                 check_folder(family, folder)?;
                 config.model_config.moonshine = OfflineMoonshineModelConfig {
@@ -203,7 +304,7 @@ impl OfflineSherpa {
             }
         };
         let (provider, note) = resolve_provider(family, layout, acceleration, compiled_providers());
-        config.model_config.tokens = file(folder, "tokens.txt");
+        config.model_config.tokens = file(folder, tokens_name);
         config.model_config.num_threads = threads();
         config.model_config.provider = Some(provider.as_str().to_owned());
         config.decoding_method = Some("greedy_search".to_owned());
@@ -223,6 +324,7 @@ impl OfflineSherpa {
         Ok(Self {
             recognizer,
             model_id,
+            cohere_language,
             execution,
         })
     }
@@ -242,6 +344,9 @@ impl SpeechProvider for OfflineSherpa {
         }
 
         let stream = self.recognizer.create_stream();
+        if let Some(language) = &self.cohere_language {
+            stream.set_option("language", language);
+        }
         stream.accept_waveform(16_000, samples_16k_mono);
         self.recognizer.decode(&stream);
         if cancelled.load(Ordering::Relaxed) {
@@ -407,19 +512,79 @@ mod tests {
     #[test]
     fn incomplete_folders_are_recoverable_errors() {
         let folder = Path::new("missing-model-folder");
-        let error = OfflineSherpa::load(Family::Parakeet, "p".into(), folder, Acceleration::Cpu)
-            .err()
-            .unwrap();
+        let error = OfflineSherpa::load(
+            Family::Parakeet,
+            "p".into(),
+            folder,
+            None,
+            Acceleration::Cpu,
+        )
+        .err()
+        .unwrap();
         assert!(matches!(error, SpeechError::ModelNotFound(_)));
         assert!(error.to_string().contains("encoder.int8.onnx"), "{error}");
-        let error = OfflineSherpa::load(Family::Moonshine, "m".into(), folder, Acceleration::Cpu)
-            .err()
-            .unwrap();
+        let error = OfflineSherpa::load(
+            Family::FluidVoice,
+            "f".into(),
+            folder,
+            None,
+            Acceleration::Cpu,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(error, SpeechError::ModelNotFound(_)));
+        assert!(
+            error.to_string().contains("encoder-model.int8.onnx"),
+            "{error}"
+        );
+        let error =
+            OfflineSherpa::load(Family::Cohere, "c".into(), folder, None, Acceleration::Cpu)
+                .err()
+                .unwrap();
+        assert!(matches!(error, SpeechError::ModelNotFound(_)));
+        assert!(error.to_string().contains("tokens.txt"), "{error}");
+        let error = OfflineSherpa::load(
+            Family::Moonshine,
+            "m".into(),
+            folder,
+            None,
+            Acceleration::Cpu,
+        )
+        .err()
+        .unwrap();
         assert!(matches!(error, SpeechError::ModelNotFound(_)));
         assert!(error.to_string().contains("encoder_model.ort"), "{error}");
         assert!(matches!(
             StreamingSherpa::load("n".into(), folder, None, Acceleration::Cpu),
             Err(SpeechError::ModelNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn cohere_language_resolution_validates_v1_and_v2_codes() {
+        assert_eq!(
+            resolve_cohere_language(CohereLayout::V1, None).unwrap(),
+            "en"
+        );
+        assert_eq!(
+            resolve_cohere_language(CohereLayout::V1, Some("auto")).unwrap(),
+            "en"
+        );
+        assert_eq!(
+            resolve_cohere_language(CohereLayout::V2, None).unwrap(),
+            "auto"
+        );
+        assert_eq!(
+            resolve_cohere_language(CohereLayout::V1, Some("en-US")).unwrap(),
+            "en"
+        );
+        assert_eq!(
+            resolve_cohere_language(CohereLayout::V1, Some("FR")).unwrap(),
+            "fr"
+        );
+        assert!(matches!(
+            resolve_cohere_language(CohereLayout::V1, Some("sv")),
+            Err(SpeechError::InvalidConfig(_))
         ));
     }
 
@@ -509,7 +674,8 @@ mod tests {
         for id in ["parakeet-tdt-0.6b-v3", "moonshine-tiny-en"] {
             let family = models::model(id).unwrap().family;
             let mut engine =
-                OfflineSherpa::load(family, id.into(), &root.join(id), Acceleration::Cpu).unwrap();
+                OfflineSherpa::load(family, id.into(), &root.join(id), None, Acceleration::Cpu)
+                    .unwrap();
             assert!(
                 !engine
                     .transcribe(&samples, &cancelled)
@@ -530,5 +696,78 @@ mod tests {
             live.feed(16_000, chunk);
         }
         assert!(!live.finish().is_empty());
+    }
+
+    /// Downloads `YAP_TEST_MODEL_ID` via `models::download` into
+    /// `YAP_TEST_MODEL_DIR`, verifies SHA-256/layout, loads it through
+    /// `load_local_config`, and benchmarks transcription on `YAP_TEST_PCM`.
+    #[cfg(feature = "downloads")]
+    #[test]
+    #[ignore = "downloads a real catalog model and benchmarks it on synthetic speech"]
+    fn download_and_benchmark_catalog_model() {
+        let id = std::env::var("YAP_TEST_MODEL_ID").unwrap();
+        let dir = std::path::PathBuf::from(std::env::var("YAP_TEST_MODEL_DIR").unwrap());
+        let pcm = std::fs::read(std::env::var("YAP_TEST_PCM").unwrap()).unwrap();
+        let language = std::env::var("YAP_TEST_LANG").ok();
+        let runs: usize = std::env::var("YAP_TEST_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5);
+        let samples = pcm
+            .chunks_exact(4)
+            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect::<Vec<_>>();
+
+        let model = models::model(&id).expect("unknown model id");
+        let cancelled = AtomicBool::new(false);
+        let t_dl = std::time::Instant::now();
+        let mut last_pct = 0_u64;
+        let path = models::download(model, &dir, &cancelled, |done| {
+            let pct = done.saturating_mul(100) / model.bytes.max(1);
+            if pct >= last_pct + 25 {
+                last_pct = pct;
+                eprintln!("[{id}] download {pct}% ({done}/{})", model.bytes);
+            }
+        })
+        .expect("model download failed");
+        eprintln!(
+            "[{id}] ready at {} in {:.1}s",
+            path.display(),
+            t_dl.elapsed().as_secs_f64()
+        );
+        assert!(models::installed(model, &dir));
+
+        let t_load = std::time::Instant::now();
+        let config = crate::SpeechConfig::local_with_acceleration(path, Acceleration::Cpu, None);
+        let mut provider =
+            crate::load_local_config(&config, language.as_deref()).expect("model load failed");
+        let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+
+        let t_first = std::time::Instant::now();
+        let first = provider
+            .transcribe(&samples, &cancelled)
+            .expect("first transcribe failed");
+        let first_ms = t_first.elapsed().as_secs_f64() * 1000.0;
+
+        let mut warm = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let t = std::time::Instant::now();
+            let result = provider
+                .transcribe(&samples, &cancelled)
+                .expect("warm transcribe failed");
+            warm.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(result.text, first.text);
+        }
+        warm.sort_by(f64::total_cmp);
+        let median_ms = warm[warm.len() / 2];
+        eprintln!(
+            "[{id}] load={load_ms:.0}ms first={first_ms:.0}ms warm_median={median_ms:.0}ms text={:?}",
+            first.text
+        );
+        assert!(
+            first.text.to_ascii_lowercase().contains("player health"),
+            "[{id}] unexpected transcript: {:?}",
+            first.text
+        );
     }
 }

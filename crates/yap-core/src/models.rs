@@ -27,6 +27,10 @@ pub enum Family {
     Whisper,
     /// NVIDIA Parakeet TDT, offline transducer.
     Parakeet,
+    /// FluidVoice Fluid Speech Pro, dictation-tuned offline FastConformer-TDT.
+    FluidVoice,
+    /// Cohere Labs Cohere Transcribe, offline Conformer encoder-decoder.
+    Cohere,
     /// Useful Sensors Moonshine v2, offline encoder + merged decoder.
     Moonshine,
     /// NVIDIA Nemotron streaming transducer: decodes while you speak.
@@ -46,12 +50,14 @@ impl Family {
         match self {
             Family::Whisper => "Whisper",
             Family::Parakeet => "Parakeet",
+            Family::FluidVoice => "Fluid Speech",
+            Family::Cohere => "Cohere Transcribe",
             Family::Moonshine => "Moonshine",
             Family::Nemotron => "Nemotron",
         }
     }
 
-    /// Whisper ships as one file; the sherpa-onnx families as archives.
+    /// Whisper ships as one file; the sherpa-onnx families live in a folder.
     pub fn archived(self) -> bool {
         self != Family::Whisper
     }
@@ -60,6 +66,17 @@ impl Family {
     pub fn streaming(self) -> bool {
         self == Family::Nemotron
     }
+}
+
+/// How a model's artifacts are fetched when downloading.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DownloadSource {
+    /// Single file from Hugging Face (`ggerganov/whisper.cpp`).
+    WhisperFile,
+    /// `.tar.bz2` archive from `k2-fsa/sherpa-onnx` `asr-models` release.
+    SherpaArchive,
+    /// Individual pinned files downloaded from an immutable base URL into the model folder.
+    MultiFile { base_url: &'static str },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -91,6 +108,15 @@ impl VariantFile {
         }
     }
 
+    pub const fn pinned(name: &'static str, bytes: u64, sha256: &'static str) -> Self {
+        Self {
+            name,
+            bytes: Some(bytes),
+            sha256: Some(sha256),
+            external_weights: false,
+        }
+    }
+
     pub const fn external_weights(
         name: &'static str,
         bytes: Option<u64>,
@@ -109,10 +135,12 @@ pub struct Model {
     pub id: &'static str,
     pub family: Family,
     pub precision: Precision,
+    pub source: DownloadSource,
     /// Name shown in the UI after the family name.
     pub label: &'static str,
     pub note: &'static str,
-    /// The downloaded file: the model itself (Whisper) or an archive (Parakeet).
+    /// The downloaded file: the model itself (Whisper), an archive (Parakeet/Cohere),
+    /// or empty for multi-file Hugging Face downloads (Fluid Speech).
     pub filename: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
@@ -133,6 +161,64 @@ const TRANSDUCER_INT8_VARIANT: &[VariantFile] = &[
     VariantFile::named("joiner.int8.onnx"),
     VariantFile::named("tokens.txt"),
 ];
+const FLUID_SPEECH_PRO_FILES: &[&str] = &[
+    "encoder-model.int8.onnx",
+    "encoder-model.int8.onnx.data",
+    "decoder.int8.onnx",
+    "decoder.int8.onnx.data",
+    "joiner.int8.onnx",
+    "joiner.int8.onnx.data",
+    "vocab.txt",
+];
+const FLUID_SPEECH_PRO_VARIANT: &[VariantFile] = &[
+    VariantFile::pinned(
+        "encoder-model.int8.onnx",
+        955_592,
+        "07ad77459bd3bb165c2c53e978ed1dfd64c6e129b18af2ec5ee38343be1d4451",
+    ),
+    VariantFile::external_weights(
+        "encoder-model.int8.onnx.data",
+        Some(745_971_712),
+        Some("d2f8bfbb1fa399f207cde85aa3fabee0d67f6730cb31cbf31832c10de69f9c3c"),
+    ),
+    VariantFile::pinned(
+        "decoder.int8.onnx",
+        4_797,
+        "0bd3e225124a8a90373e500f62516270fd85fdf42237aa569489b232d21cac08",
+    ),
+    VariantFile::external_weights(
+        "decoder.int8.onnx.data",
+        Some(47_251_456),
+        Some("632c3cbf59d3e52d2f7f4dda3bf8e28c045f7a3bb3dbef0f44529ba63926efaa"),
+    ),
+    VariantFile::pinned(
+        "joiner.int8.onnx",
+        2_754,
+        "c0e995b659ed5e15fc0c38408ee56cd9a03e6d3329f304c32b9d5017c8cdd381",
+    ),
+    VariantFile::external_weights(
+        "joiner.int8.onnx.data",
+        Some(6_564_352),
+        Some("7473427ab99417fae8cf7025ba11507cb5dcc223194bae2f79064dde0936d0af"),
+    ),
+    VariantFile::pinned(
+        "vocab.txt",
+        93_939,
+        "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+    ),
+];
+const COHERE_V1_FILES: &[&str] = &[
+    "encoder.int8.onnx",
+    "encoder.int8.onnx.data",
+    "decoder.int8.onnx",
+    "tokens.txt",
+];
+const COHERE_V1_VARIANT: &[VariantFile] = &[
+    VariantFile::named("encoder.int8.onnx"),
+    VariantFile::external_weights("encoder.int8.onnx.data", None, None),
+    VariantFile::named("decoder.int8.onnx"),
+    VariantFile::named("tokens.txt"),
+];
 const MOONSHINE_FILES: &[&str] = &[
     "encoder_model.ort",
     "decoder_model_merged.ort",
@@ -144,11 +230,13 @@ const MOONSHINE_VARIANT: &[VariantFile] = &[
     VariantFile::named("tokens.txt"),
 ];
 
-/// Files a model folder must contain, found by name inside the archive.
+/// Files a model folder must contain, found by name inside the archive or folder.
 pub fn required_files(family: Family) -> &'static [&'static str] {
     match family {
         Family::Whisper => &[],
         Family::Parakeet | Family::Nemotron => TRANSDUCER_FILES,
+        Family::FluidVoice => FLUID_SPEECH_PRO_FILES,
+        Family::Cohere => COHERE_V1_FILES,
         Family::Moonshine => MOONSHINE_FILES,
     }
 }
@@ -161,16 +249,17 @@ pub fn variant_files(model: &Model) -> &'static [VariantFile] {
 }
 
 /// True when `model` requires an external ONNX tensor data file (such as
-/// `encoder.weights`) alongside its graph file.
+/// `encoder.weights` or `encoder-model.int8.onnx.data`) alongside its graph file.
 pub fn has_external_weights(model: &Model) -> bool {
     model.files.iter().any(|file| file.external_weights)
 }
 
-pub const MODELS: [Model; 12] = [
+pub const MODELS: [Model; 14] = [
     Model {
         id: "tiny",
         family: Family::Whisper,
         precision: Precision::Ggml,
+        source: DownloadSource::WhisperFile,
         label: "tiny",
         note: "Fastest · lowest accuracy",
         filename: "ggml-tiny.bin",
@@ -182,6 +271,7 @@ pub const MODELS: [Model; 12] = [
         id: "base",
         family: Family::Whisper,
         precision: Precision::Ggml,
+        source: DownloadSource::WhisperFile,
         label: "base",
         note: "Fast · short notes",
         filename: "ggml-base.bin",
@@ -193,6 +283,7 @@ pub const MODELS: [Model; 12] = [
         id: "small",
         family: Family::Whisper,
         precision: Precision::Ggml,
+        source: DownloadSource::WhisperFile,
         label: "small",
         note: "Balanced",
         filename: "ggml-small.bin",
@@ -204,6 +295,7 @@ pub const MODELS: [Model; 12] = [
         id: "medium",
         family: Family::Whisper,
         precision: Precision::Ggml,
+        source: DownloadSource::WhisperFile,
         label: "medium",
         note: "Accurate · slower",
         filename: "ggml-medium.bin",
@@ -215,6 +307,7 @@ pub const MODELS: [Model; 12] = [
         id: "large-v3",
         family: Family::Whisper,
         precision: Precision::Ggml,
+        source: DownloadSource::WhisperFile,
         label: "large-v3",
         note: "Most accurate · slowest",
         filename: "ggml-large-v3.bin",
@@ -226,6 +319,7 @@ pub const MODELS: [Model; 12] = [
         id: "large-v3-turbo",
         family: Family::Whisper,
         precision: Precision::Ggml,
+        source: DownloadSource::WhisperFile,
         label: "large-v3-turbo",
         note: "Near large-v3 accuracy · much faster",
         filename: "ggml-large-v3-turbo.bin",
@@ -237,6 +331,7 @@ pub const MODELS: [Model; 12] = [
         id: "parakeet-tdt-0.6b-v3",
         family: Family::Parakeet,
         precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
         label: "TDT 0.6B v3",
         note: "25 European languages · detects language · fast on CPU",
         filename: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
@@ -248,6 +343,7 @@ pub const MODELS: [Model; 12] = [
         id: "parakeet-tdt-0.6b-v2",
         family: Family::Parakeet,
         precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
         label: "TDT 0.6B v2",
         note: "English only · very low latency",
         filename: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
@@ -256,9 +352,36 @@ pub const MODELS: [Model; 12] = [
         files: TRANSDUCER_INT8_VARIANT,
     },
     Model {
+        id: "fluid-speech-pro",
+        family: Family::FluidVoice,
+        precision: Precision::Int8,
+        source: DownloadSource::MultiFile {
+            base_url: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581",
+        },
+        label: "Pro",
+        note: "25 European languages · detects language · dictation-tuned",
+        filename: "",
+        bytes: 800_844_602,
+        sha256: "",
+        files: FLUID_SPEECH_PRO_VARIANT,
+    },
+    Model {
+        id: "cohere-transcribe-14-lang",
+        family: Family::Cohere,
+        precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
+        label: "14-lang (2B)",
+        note: "14 languages · uses spoken-language setting · high accuracy",
+        filename: "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01.tar.bz2",
+        bytes: 1_699_791_751,
+        sha256: "bd582588d50685a795dcd2807ab77e11361b8312d96c53884682def45ab4206d",
+        files: COHERE_V1_VARIANT,
+    },
+    Model {
         id: "moonshine-tiny-en",
         family: Family::Moonshine,
         precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
         label: "tiny",
         note: "English · smallest · runs on any laptop",
         filename: "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
@@ -270,6 +393,7 @@ pub const MODELS: [Model; 12] = [
         id: "moonshine-base-en",
         family: Family::Moonshine,
         precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
         label: "base",
         note: "English · better accuracy, still light",
         filename: "sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
@@ -281,6 +405,7 @@ pub const MODELS: [Model; 12] = [
         id: "nemotron-streaming-en-0.6b",
         family: Family::Nemotron,
         precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
         label: "Speech Streaming EN 0.6B",
         note: "English · text appears while you speak",
         filename: "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2",
@@ -292,6 +417,7 @@ pub const MODELS: [Model; 12] = [
         id: "nemotron-3.5-streaming-0.6b",
         family: Family::Nemotron,
         precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
         label: "3.5 ASR Streaming 0.6B",
         note: "Multilingual · uses the spoken-language setting · live text",
         filename: "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11.tar.bz2",
@@ -318,10 +444,12 @@ pub fn for_path(path: &Path) -> Option<&'static Model> {
     })
 }
 
-/// Whether the spoken-language setting applies. Parakeet detects the
-/// language itself; Moonshine and Nemotron EN are single-language.
+/// Whether the spoken-language setting applies. Parakeet and Fluid Speech
+/// detect the language themselves; Moonshine and Nemotron EN are English only.
 pub fn accepts_language(model: &Model) -> bool {
-    model.family == Family::Whisper || model.id == "nemotron-3.5-streaming-0.6b"
+    model.family == Family::Whisper
+        || model.family == Family::Cohere
+        || model.id == "nemotron-3.5-streaming-0.6b"
 }
 
 /// Whether a saved `local_model_path` points at a complete download: a
@@ -350,16 +478,16 @@ pub fn path(model: &Model, directory: &Path) -> PathBuf {
 
 #[cfg(feature = "downloads")]
 fn url(model: &Model) -> String {
-    if model.family.archived() {
-        format!(
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{}",
-            model.filename
-        )
-    } else {
-        format!(
+    match model.source {
+        DownloadSource::WhisperFile => format!(
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}",
             model.filename
-        )
+        ),
+        DownloadSource::SherpaArchive => format!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{}",
+            model.filename
+        ),
+        DownloadSource::MultiFile { base_url } => base_url.to_owned(),
     }
 }
 
@@ -457,6 +585,40 @@ pub fn download(
         }
     }
     if model.family.archived() && installed(model, directory) {
+        return Ok(final_path);
+    }
+
+    if let DownloadSource::MultiFile { base_url } = model.source {
+        let mut completed_bytes = 0_u64;
+        download::into_folder(&final_path, |staging| {
+            for file in variant_files(model) {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(SpeechError::Cancelled);
+                }
+                let expected_bytes = file.bytes.ok_or_else(|| {
+                    SpeechError::InvalidConfig(format!("Model file {} is missing size", file.name))
+                })?;
+                let expected_sha = file.sha256.ok_or_else(|| {
+                    SpeechError::InvalidConfig(format!(
+                        "Model file {} is missing SHA-256",
+                        file.name
+                    ))
+                })?;
+                let file_url = format!("{base_url}/{}", file.name);
+                let target = staging.join(file.name);
+                download::fetch(
+                    &file_url,
+                    &target,
+                    expected_bytes,
+                    expected_sha,
+                    cancelled,
+                    &mut |file_downloaded| progress(completed_bytes + file_downloaded),
+                )?;
+                completed_bytes = completed_bytes.saturating_add(expected_bytes);
+            }
+            verify_variant_files(variant_files(model), staging)?;
+            Ok(())
+        })?;
         return Ok(final_path);
     }
 
@@ -640,7 +802,22 @@ mod tests {
             );
             assert_eq!(model.family.archived(), !variant_files(model).is_empty());
             assert_eq!(model.family.streaming(), model.family == Family::Nemotron);
-            assert_eq!(model.sha256.len(), 64, "{}", model.id);
+            match model.source {
+                DownloadSource::MultiFile { base_url } => {
+                    assert!(base_url.starts_with("https://"), "{}", model.id);
+                    let mut sum = 0_u64;
+                    for file in variant_files(model) {
+                        let bytes = file.bytes.expect("multi-file entry must pin bytes");
+                        let sha = file.sha256.expect("multi-file entry must pin sha256");
+                        assert_eq!(sha.len(), 64, "{}/{}", model.id, file.name);
+                        sum += bytes;
+                    }
+                    assert_eq!(sum, model.bytes, "{}", model.id);
+                }
+                _ => {
+                    assert_eq!(model.sha256.len(), 64, "{}", model.id);
+                }
+            }
         }
     }
 

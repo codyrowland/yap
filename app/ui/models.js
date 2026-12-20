@@ -2,7 +2,14 @@
 window.Models = (() => {
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
-  const FAMILY_NAMES = { parakeet: 'Parakeet', whisper: 'Whisper', moonshine: 'Moonshine', nemotron: 'Nemotron' };
+  const FAMILY_NAMES = {
+    parakeet: 'Parakeet',
+    fluidvoice: 'Fluid Speech',
+    cohere: 'Cohere Transcribe',
+    whisper: 'Whisper',
+    moonshine: 'Moonshine',
+    nemotron: 'Nemotron',
+  };
 
   // One download runs at a time. `active` is { id, pct } while it runs.
   // `onUpdate(id)` follows its progress; `onFinish(payload)` gets the
