@@ -11,7 +11,7 @@ window.Models = (() => {
     const tracker = {
       active: null,
       async start(id, command = 'download_model', args = { id }) {
-        tracker.active = { id, pct: 0 };
+        tracker.active = { id, pct: 0, phase: 'downloading' };
         onUpdate(id);
         try {
           await invoke(command, args);
@@ -24,8 +24,14 @@ window.Models = (() => {
       cancel: id => invoke('cancel_model_download', { id }),
     };
     listen('model-download-progress', ({ payload }) => {
-      if (payload.state === 'downloading') {
-        tracker.active = { id: payload.id, pct: Math.floor(payload.downloaded * 100 / payload.total) };
+      if (payload.state === 'downloading' || payload.state === 'verifying' || payload.state === 'activating') {
+        tracker.active = {
+          id: payload.id,
+          pct: payload.state === 'downloading'
+            ? Math.floor(payload.downloaded * 100 / Math.max(payload.total, 1))
+            : 100,
+          phase: payload.state,
+        };
         onUpdate(payload.id);
       } else {
         tracker.active = null;

@@ -90,6 +90,12 @@ jobs:
             throw 'Installed application executable missing'
           }
 
+          # Keep optional GPU worker and CUDA libraries out of the base installer.
+          $forbidden = $installed | Where-Object { $_.Name -match '^(yap-gpu-worker\.exe|cublas.*\.dll|cudart.*\.dll|nvcuda.*\.dll)$' }
+          if ($forbidden) {
+            throw "Base installer must not bundle GPU runtime files: $($forbidden.Name -join ', ')"
+          }
+
           $files = @($installers[0].FullName) + $installed.FullName
           foreach ($file in $files) {
             $signature = Get-AuthenticodeSignature -LiteralPath $file

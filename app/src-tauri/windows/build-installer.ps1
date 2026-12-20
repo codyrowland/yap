@@ -1,4 +1,6 @@
-# Builds the Windows installer (target/release/bundle/nsis).
+# Builds the base CPU-only Windows installer (target/release/bundle/nsis).
+# Optional GPU worker runtimes are intentionally excluded from this installer
+# and packaged separately by windows/package-gpu-runtime.ps1.
 # Downloads the Visual C++ runtime installer the first time; it is checked
 # for a valid Microsoft signature and not committed.
 param(

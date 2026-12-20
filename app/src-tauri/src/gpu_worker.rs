@@ -29,19 +29,11 @@ pub const WORKER_EXE: &str = "yap-gpu-worker";
 pub const WORKER_RUNTIME_SUBDIR: &str = "whisper-cuda";
 pub const WORKER_PATH_ENV: &str = "YAP_GPU_WORKER_PATH";
 
-/// Locates an optional installed GPU worker binary without failing if absent.
+/// Locates an optional verified GPU worker binary without failing if absent or
+/// damaged. Uses `YAP_GPU_WORKER_PATH` for local development or verifies the
+/// managed installation under `<app_data_dir>/runtimes/whisper-cuda/`.
 pub fn find_worker_binary(app_data_dir: &Path) -> Option<PathBuf> {
-    if let Some(override_path) = std::env::var_os(WORKER_PATH_ENV) {
-        let candidate = PathBuf::from(override_path);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    let candidate = app_data_dir
-        .join("runtimes")
-        .join(WORKER_RUNTIME_SUBDIR)
-        .join(WORKER_EXE);
-    candidate.is_file().then_some(candidate)
+    crate::gpu_runtime::resolve_verified_worker_binary(app_data_dir, WORKER_RUNTIME_SUBDIR)
 }
 
 /// User-visible distinction between requested acceleration and actual execution.

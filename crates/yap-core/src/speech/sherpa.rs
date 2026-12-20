@@ -30,6 +30,112 @@ fn threads() -> i32 {
         .unwrap_or(2) as i32
 }
 
+/// Execution providers that a compiled `sherpa-onnx` native runtime can support.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SherpaProvider {
+    Cpu,
+    Cuda,
+    DirectMl,
+    CoreMl,
+}
+
+impl SherpaProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Cuda => "cuda",
+            Self::DirectMl => "directml",
+            Self::CoreMl => "coreml",
+        }
+    }
+}
+
+/// On-disk transducer weight layout detected in a Parakeet or Nemotron folder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransducerLayout {
+    Int8,
+    FloatingPoint { external_weights: bool },
+}
+
+/// Providers compiled into the currently linked `sherpa-onnx` native library.
+/// Yap's default shared Sherpa libraries are CPU-only; passing `"cuda"` or
+/// `"directml"` to a CPU-only build causes `sherpa-onnx/csrc/session.cc` to
+/// silently fall back to CPU.
+pub fn compiled_providers() -> &'static [SherpaProvider] {
+    &[SherpaProvider::Cpu]
+}
+
+/// Resolves the Sherpa execution provider strictly against `available` runtime
+/// capabilities and the on-disk model layout so a non-CPU provider is never
+/// passed to an incompatible runtime or graph.
+pub fn resolve_provider(
+    family: Family,
+    layout: Option<TransducerLayout>,
+    acceleration: Acceleration,
+    available: &[SherpaProvider],
+) -> (SherpaProvider, Option<String>) {
+    if acceleration == Acceleration::Cpu {
+        return (SherpaProvider::Cpu, None);
+    }
+
+    // Parakeet INT8 graphs use unsigned DynamicQuantizeLinear -> MatMulInteger /
+    // ConvInteger (217 + 48 nodes) and CPU-only DynamicQuantizeLSTM in the decoder,
+    // which fall back to CPU on CUDA EP. Never route INT8 transducers to CUDA.
+    let cuda_compatible = !matches!(layout, Some(TransducerLayout::Int8));
+    if cuda_compatible && available.contains(&SherpaProvider::Cuda) {
+        return (SherpaProvider::Cuda, None);
+    }
+    if available.contains(&SherpaProvider::CoreMl) && family == Family::Parakeet {
+        return (SherpaProvider::CoreMl, None);
+    }
+    if available.contains(&SherpaProvider::DirectMl) && family == Family::Parakeet {
+        return (SherpaProvider::DirectMl, None);
+    }
+
+    let note = if acceleration == Acceleration::Gpu {
+        if !cuda_compatible && available.contains(&SherpaProvider::Cuda) {
+            Some(format!(
+                "{} INT8 weights use CPU because dynamic unsigned integer ops do not accelerate on CUDA",
+                family.name()
+            ))
+        } else {
+            Some(format!(
+                "{} uses CPU in this build (matching GPU runtime not installed)",
+                family.name()
+            ))
+        }
+    } else {
+        None
+    };
+    (SherpaProvider::Cpu, note)
+}
+
+fn detect_transducer_layout(family: Family, folder: &Path) -> Result<TransducerLayout> {
+    let int8_files = [
+        "encoder.int8.onnx",
+        "decoder.int8.onnx",
+        "joiner.int8.onnx",
+        "tokens.txt",
+    ];
+    if int8_files.iter().all(|name| folder.join(name).is_file()) {
+        return Ok(TransducerLayout::Int8);
+    }
+    let fp_files = ["encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"];
+    if fp_files.iter().all(|name| folder.join(name).is_file()) {
+        let external_weights = folder.join("encoder.weights").is_file();
+        return Ok(TransducerLayout::FloatingPoint { external_weights });
+    }
+    let missing = int8_files
+        .iter()
+        .find(|name| !folder.join(name).is_file())
+        .copied()
+        .unwrap_or("encoder.int8.onnx");
+    Err(SpeechError::ModelNotFound(format!(
+        "The {} model is incomplete ({missing} is missing)",
+        family.name()
+    )))
+}
+
 fn check_folder(family: Family, folder: &Path) -> Result<()> {
     match models::required_files(family)
         .iter()
@@ -60,23 +166,34 @@ impl OfflineSherpa {
         folder: &Path,
         acceleration: Acceleration,
     ) -> Result<Self> {
-        check_folder(family, folder)?;
         let mut config = OfflineRecognizerConfig::default();
-        match family {
+        let layout = match family {
             Family::Parakeet => {
+                let layout = detect_transducer_layout(family, folder)?;
+                let (encoder, decoder, joiner) = match layout {
+                    TransducerLayout::Int8 => {
+                        ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx")
+                    }
+                    TransducerLayout::FloatingPoint { .. } => {
+                        ("encoder.onnx", "decoder.onnx", "joiner.onnx")
+                    }
+                };
                 config.model_config.transducer = OfflineTransducerModelConfig {
-                    encoder: file(folder, "encoder.int8.onnx"),
-                    decoder: file(folder, "decoder.int8.onnx"),
-                    joiner: file(folder, "joiner.int8.onnx"),
+                    encoder: file(folder, encoder),
+                    decoder: file(folder, decoder),
+                    joiner: file(folder, joiner),
                 };
                 config.model_config.model_type = Some("nemo_transducer".to_owned());
+                Some(layout)
             }
             Family::Moonshine => {
+                check_folder(family, folder)?;
                 config.model_config.moonshine = OfflineMoonshineModelConfig {
                     encoder: file(folder, "encoder_model.ort"),
                     merged_decoder: file(folder, "decoder_model_merged.ort"),
                     ..Default::default()
                 };
+                None
             }
             Family::Whisper | Family::Nemotron => {
                 return Err(SpeechError::InvalidConfig(format!(
@@ -84,20 +201,29 @@ impl OfflineSherpa {
                     family.name()
                 )));
             }
-        }
+        };
+        let (provider, note) = resolve_provider(family, layout, acceleration, compiled_providers());
         config.model_config.tokens = file(folder, "tokens.txt");
         config.model_config.num_threads = threads();
-        config.model_config.provider = Some("cpu".to_owned());
+        config.model_config.provider = Some(provider.as_str().to_owned());
         config.decoding_method = Some("greedy_search".to_owned());
         let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
             SpeechError::Inference(format!("Could not load the {} model", family.name()))
         })?;
-        let note = (acceleration == Acceleration::Gpu)
-            .then(|| format!("{} uses CPU in this build", family.name()));
+        let execution = if provider == SherpaProvider::Cpu {
+            ExecutionInfo::cpu(true, note)
+        } else {
+            ExecutionInfo {
+                backend: provider.as_str().to_owned(),
+                device: provider.as_str().to_uppercase(),
+                verified: false,
+                note: Some("Hardware node placement must be profiled to verify offload".to_owned()),
+            }
+        };
         Ok(Self {
             recognizer,
             model_id,
-            execution: ExecutionInfo::cpu(true, note),
+            execution,
         })
     }
 }
@@ -155,7 +281,13 @@ impl StreamingSherpa {
         language: Option<&str>,
         acceleration: Acceleration,
     ) -> Result<Self> {
-        check_folder(Family::Nemotron, folder)?;
+        let layout = detect_transducer_layout(Family::Nemotron, folder)?;
+        let (provider, note) = resolve_provider(
+            Family::Nemotron,
+            Some(layout),
+            acceleration,
+            compiled_providers(),
+        );
         let mut config = OnlineRecognizerConfig::default();
         config.model_config.transducer = OnlineTransducerModelConfig {
             encoder: file(folder, "encoder.int8.onnx"),
@@ -164,15 +296,13 @@ impl StreamingSherpa {
         };
         config.model_config.tokens = file(folder, "tokens.txt");
         config.model_config.num_threads = threads();
-        config.model_config.provider = Some("cpu".to_owned());
+        config.model_config.provider = Some(provider.as_str().to_owned());
         config.decoding_method = Some("greedy_search".to_owned());
         config.max_active_paths = 4;
         let recognizer = OnlineRecognizer::create(&config).ok_or_else(|| {
             SpeechError::Inference("Could not load the Nemotron model".to_owned())
         })?;
         let multilingual = models::model(&model_id).is_some_and(models::accepts_language);
-        let note = (acceleration == Acceleration::Gpu)
-            .then(|| "Nemotron uses CPU in this build".to_owned());
         Ok(Self {
             recognizer: Arc::new(recognizer),
             language: multilingual.then(|| language.unwrap_or("auto").to_owned()),
@@ -291,6 +421,77 @@ mod tests {
             StreamingSherpa::load("n".into(), folder, None, Acceleration::Cpu),
             Err(SpeechError::ModelNotFound(_))
         ));
+    }
+
+    #[test]
+    fn provider_resolution_only_selects_matching_runtimes_and_rejects_int8_on_cuda() {
+        // CPU-only runtime never selects CUDA even when GPU is requested.
+        let (provider, note) = resolve_provider(
+            Family::Parakeet,
+            Some(TransducerLayout::Int8),
+            Acceleration::Gpu,
+            &[SherpaProvider::Cpu],
+        );
+        assert_eq!(provider, SherpaProvider::Cpu);
+        assert!(note.is_some());
+
+        // Even with a CUDA-capable runtime, INT8 Parakeet stays on CPU.
+        let (provider, note) = resolve_provider(
+            Family::Parakeet,
+            Some(TransducerLayout::Int8),
+            Acceleration::Gpu,
+            &[SherpaProvider::Cpu, SherpaProvider::Cuda],
+        );
+        assert_eq!(provider, SherpaProvider::Cpu);
+        assert!(note.as_deref().is_some_and(|n| n.contains("INT8")));
+
+        // Floating-point Parakeet selects CUDA only when CUDA is in available providers.
+        let (provider, note) = resolve_provider(
+            Family::Parakeet,
+            Some(TransducerLayout::FloatingPoint {
+                external_weights: true,
+            }),
+            Acceleration::Gpu,
+            &[SherpaProvider::Cpu, SherpaProvider::Cuda],
+        );
+        assert_eq!(provider, SherpaProvider::Cuda);
+        assert!(note.is_none());
+
+        // CPU preference always stays on CPU.
+        let (provider, note) = resolve_provider(
+            Family::Parakeet,
+            Some(TransducerLayout::FloatingPoint {
+                external_weights: false,
+            }),
+            Acceleration::Cpu,
+            &[SherpaProvider::Cpu, SherpaProvider::Cuda],
+        );
+        assert_eq!(provider, SherpaProvider::Cpu);
+        assert!(note.is_none());
+    }
+
+    #[test]
+    fn detects_int8_and_floating_point_transducer_folders() {
+        let root = std::env::temp_dir().join(format!("yap-sherpa-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fp = root.join("fp");
+        std::fs::create_dir_all(&fp).unwrap();
+        for name in [
+            "encoder.onnx",
+            "encoder.weights",
+            "decoder.onnx",
+            "joiner.onnx",
+            "tokens.txt",
+        ] {
+            std::fs::write(fp.join(name), b"x").unwrap();
+        }
+        assert_eq!(
+            detect_transducer_layout(Family::Parakeet, &fp).unwrap(),
+            TransducerLayout::FloatingPoint {
+                external_weights: true
+            }
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Set YAP_TEST_MODEL_DIR to a folder holding downloaded models (one

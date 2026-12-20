@@ -2,6 +2,7 @@
 
 pub mod cleanup;
 pub mod credentials;
+pub mod gpu_runtime;
 pub mod history;
 pub mod models;
 pub mod settings;

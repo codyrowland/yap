@@ -1,0 +1,53 @@
+name: GPU Runtime (Optional)
+
+on:
+  workflow_dispatch:
+    inputs:
+      cuda_architectures:
+        description: "CMake CUDA architectures (semicolon-separated)"
+        required: false
+        default: "75;80;86;89;120"
+  push:
+    tags: ["gpu-runtime-v*"]
+
+jobs:
+  windows-whisper-cuda:
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARTIFACT_SIGNING_ENDPOINT: https://wus2.codesigning.azure.net/
+      ARTIFACT_SIGNING_ACCOUNT: Yap
+      ARTIFACT_SIGNING_PROFILE: yap-public
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CUDA Toolkit (nvcc + cuBLAS)
+        uses: Jimver/cuda-toolkit@v0.2.28
+        with:
+          cuda: "13.0.0"
+          sub-packages: '["nvcc", "cublas", "cublas_dev", "cudart"]'
+
+      - name: Log in to Azure
+        uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
+        with:
+          client-id: f62486f5-c290-4f2a-887d-6584f90997d9
+          tenant-id: 9540a51e-5fdf-4988-b964-070a537202d5
+          subscription-id: 31781dda-89fe-4e98-a62d-7dbf73c0ac41
+
+      - name: Build, sign, and package Whisper CUDA worker runtime
+        run: |
+          $arch = '${{ inputs.cuda_architectures }}'
+          if (-not $arch) { $arch = '75;80;86;89;120' }
+          app/src-tauri/windows/package-gpu-runtime.ps1 -Signed -CudaArchitectures $arch
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yap-gpu-runtime-whisper-cuda-windows-x64
+          path: |
+            crates/yap-gpu-worker/target/dist/yap-gpu-worker-whisper-cuda-windows-x64.zip
+            crates/yap-gpu-worker/target/dist/yap-gpu-runtime-whisper-cuda-windows-x64.json
+          if-no-files-found: error
+          retention-days: 14

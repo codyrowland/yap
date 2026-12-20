@@ -344,11 +344,6 @@ pub fn track_recording(app: &AppHandle, id: u64) {
 }
 
 #[tauri::command]
-pub fn overlay_cancel(id: u64) -> Result<(), String> {
-    talk_key_state::request_cancel(Some(id))
-}
-
-#[tauri::command]
 pub fn overlay_stop(app: AppHandle, id: u64) -> Result<(), String> {
     stop_if_current(&app, id)
 }

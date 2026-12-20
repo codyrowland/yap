@@ -62,9 +62,53 @@ impl Family {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Precision {
+    Ggml,
+    Int8,
+    Fp16,
+    Fp32,
+}
+
+/// One required file inside a multi-file model directory, with optional
+/// per-file size/SHA-256 verification and external ONNX weights tracking.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VariantFile {
+    pub name: &'static str,
+    pub bytes: Option<u64>,
+    pub sha256: Option<&'static str>,
+    pub external_weights: bool,
+}
+
+impl VariantFile {
+    pub const fn named(name: &'static str) -> Self {
+        Self {
+            name,
+            bytes: None,
+            sha256: None,
+            external_weights: false,
+        }
+    }
+
+    pub const fn external_weights(
+        name: &'static str,
+        bytes: Option<u64>,
+        sha256: Option<&'static str>,
+    ) -> Self {
+        Self {
+            name,
+            bytes,
+            sha256,
+            external_weights: true,
+        }
+    }
+}
+
 pub struct Model {
     pub id: &'static str,
     pub family: Family,
+    pub precision: Precision,
     /// Name shown in the UI after the family name.
     pub label: &'static str,
     pub note: &'static str,
@@ -72,6 +116,9 @@ pub struct Model {
     pub filename: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
+    /// Per-variant files required inside a multi-file model folder (empty for
+    /// single-file Whisper models).
+    pub files: &'static [VariantFile],
 }
 
 const TRANSDUCER_FILES: &[&str] = &[
@@ -80,10 +127,21 @@ const TRANSDUCER_FILES: &[&str] = &[
     "joiner.int8.onnx",
     "tokens.txt",
 ];
+const TRANSDUCER_INT8_VARIANT: &[VariantFile] = &[
+    VariantFile::named("encoder.int8.onnx"),
+    VariantFile::named("decoder.int8.onnx"),
+    VariantFile::named("joiner.int8.onnx"),
+    VariantFile::named("tokens.txt"),
+];
 const MOONSHINE_FILES: &[&str] = &[
     "encoder_model.ort",
     "decoder_model_merged.ort",
     "tokens.txt",
+];
+const MOONSHINE_VARIANT: &[VariantFile] = &[
+    VariantFile::named("encoder_model.ort"),
+    VariantFile::named("decoder_model_merged.ort"),
+    VariantFile::named("tokens.txt"),
 ];
 
 /// Files a model folder must contain, found by name inside the archive.
@@ -95,114 +153,151 @@ pub fn required_files(family: Family) -> &'static [&'static str] {
     }
 }
 
+/// Per-variant file specifications for `model` (supports distinct precision
+/// variants and external ONNX tensor weight files without colliding with INT8
+/// installs).
+pub fn variant_files(model: &Model) -> &'static [VariantFile] {
+    model.files
+}
+
+/// True when `model` requires an external ONNX tensor data file (such as
+/// `encoder.weights`) alongside its graph file.
+pub fn has_external_weights(model: &Model) -> bool {
+    model.files.iter().any(|file| file.external_weights)
+}
+
 pub const MODELS: [Model; 12] = [
     Model {
         id: "tiny",
         family: Family::Whisper,
+        precision: Precision::Ggml,
         label: "tiny",
         note: "Fastest · lowest accuracy",
         filename: "ggml-tiny.bin",
         bytes: 77_691_713,
         sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+        files: &[],
     },
     Model {
         id: "base",
         family: Family::Whisper,
+        precision: Precision::Ggml,
         label: "base",
         note: "Fast · short notes",
         filename: "ggml-base.bin",
         bytes: 147_951_465,
         sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+        files: &[],
     },
     Model {
         id: "small",
         family: Family::Whisper,
+        precision: Precision::Ggml,
         label: "small",
         note: "Balanced",
         filename: "ggml-small.bin",
         bytes: 487_601_967,
         sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+        files: &[],
     },
     Model {
         id: "medium",
         family: Family::Whisper,
+        precision: Precision::Ggml,
         label: "medium",
         note: "Accurate · slower",
         filename: "ggml-medium.bin",
         bytes: 1_533_763_059,
         sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+        files: &[],
     },
     Model {
         id: "large-v3",
         family: Family::Whisper,
+        precision: Precision::Ggml,
         label: "large-v3",
         note: "Most accurate · slowest",
         filename: "ggml-large-v3.bin",
         bytes: 3_095_033_483,
         sha256: "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+        files: &[],
     },
     Model {
         id: "large-v3-turbo",
         family: Family::Whisper,
+        precision: Precision::Ggml,
         label: "large-v3-turbo",
         note: "Near large-v3 accuracy · much faster",
         filename: "ggml-large-v3-turbo.bin",
         bytes: 1_624_555_275,
         sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+        files: &[],
     },
     Model {
         id: "parakeet-tdt-0.6b-v3",
         family: Family::Parakeet,
+        precision: Precision::Int8,
         label: "TDT 0.6B v3",
         note: "25 European languages · detects language · fast on CPU",
         filename: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-        bytes: 487_211_443,
-        sha256: "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+        bytes: 488_251_891,
+        sha256: "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
+        files: TRANSDUCER_INT8_VARIANT,
     },
     Model {
         id: "parakeet-tdt-0.6b-v2",
         family: Family::Parakeet,
+        precision: Precision::Int8,
         label: "TDT 0.6B v2",
         note: "English only · very low latency",
         filename: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
         bytes: 482_440_461,
         sha256: "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
+        files: TRANSDUCER_INT8_VARIANT,
     },
     Model {
         id: "moonshine-tiny-en",
         family: Family::Moonshine,
+        precision: Precision::Int8,
         label: "tiny",
         note: "English · smallest · runs on any laptop",
         filename: "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
         bytes: 29_858_559,
         sha256: "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d",
+        files: MOONSHINE_VARIANT,
     },
     Model {
         id: "moonshine-base-en",
         family: Family::Moonshine,
+        precision: Precision::Int8,
         label: "base",
         note: "English · better accuracy, still light",
         filename: "sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
         bytes: 111_266_225,
         sha256: "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891",
+        files: MOONSHINE_VARIANT,
     },
     Model {
         id: "nemotron-streaming-en-0.6b",
         family: Family::Nemotron,
+        precision: Precision::Int8,
         label: "Speech Streaming EN 0.6B",
         note: "English · text appears while you speak",
         filename: "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2",
         bytes: 463_945_051,
         sha256: "78e2b79fcf7271553a74402a76b771b09ea40117a39566a79f52235b23db6358",
+        files: TRANSDUCER_INT8_VARIANT,
     },
     Model {
         id: "nemotron-3.5-streaming-0.6b",
         family: Family::Nemotron,
+        precision: Precision::Int8,
         label: "3.5 ASR Streaming 0.6B",
         note: "Multilingual · uses the spoken-language setting · live text",
         filename: "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11.tar.bz2",
         bytes: 475_271_763,
         sha256: "c6bf5e0df765f9d5b43bc9e0536d4b4b3e7d40bdf5ecf13e45f134c51c05ae3a",
+        files: TRANSDUCER_INT8_VARIANT,
     },
 ];
 
@@ -268,13 +363,60 @@ fn url(model: &Model) -> String {
     }
 }
 
+/// Checks whether a multi-file model folder has its completion marker and every
+/// required variant file (including external weights and pinned sizes).
+pub fn folder_complete(files: &[VariantFile], folder: &Path) -> bool {
+    folder.join(COMPLETE_MARKER).is_file()
+        && files.iter().all(|file| {
+            let file_path = folder.join(file.name);
+            fs::metadata(&file_path).is_ok_and(|meta| {
+                meta.is_file() && file.bytes.is_none_or(|expected| meta.len() == expected)
+            })
+        })
+}
+
+/// Verifies every pinned file size and SHA-256 inside `folder` against `files`.
+#[cfg(feature = "downloads")]
+pub fn verify_variant_files(files: &[VariantFile], folder: &Path) -> Result<()> {
+    for file in files {
+        let path = folder.join(file.name);
+        if !path.is_file() {
+            return Err(SpeechError::Io(format!(
+                "Model folder is missing {}",
+                file.name
+            )));
+        }
+        if let Some(expected_sha) = file.sha256 {
+            let (bytes, digest) = download::sha256_file(&path)?;
+            if file.bytes.is_some_and(|expected| bytes != expected) {
+                return Err(SpeechError::Io(format!(
+                    "Model file {} had unexpected size",
+                    file.name
+                )));
+            }
+            if digest != expected_sha {
+                return Err(SpeechError::Io(format!(
+                    "Model file {} failed integrity check",
+                    file.name
+                )));
+            }
+        } else if let Some(expected_bytes) = file.bytes {
+            let meta = fs::metadata(&path).map_err(|error| SpeechError::Io(error.to_string()))?;
+            if meta.len() != expected_bytes {
+                return Err(SpeechError::Io(format!(
+                    "Model file {} had unexpected size",
+                    file.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn installed(model: &Model, directory: &Path) -> bool {
     let path = path(model, directory);
     if model.family.archived() {
-        path.join(COMPLETE_MARKER).is_file()
-            && required_files(model.family)
-                .iter()
-                .all(|file| path.join(file).is_file())
+        folder_complete(variant_files(model), &path)
     } else {
         fs::metadata(&path)
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == model.bytes)
@@ -333,12 +475,9 @@ pub fn download(
             &mut progress,
         )?;
         if model.family.archived() {
-            download::unpack_tar_bz2(
-                &partial,
-                &final_path,
-                required_files(model.family),
-                cancelled,
-            )?;
+            let wanted: Vec<&str> = variant_files(model).iter().map(|file| file.name).collect();
+            download::unpack_tar_bz2(&partial, &final_path, &wanted, cancelled)?;
+            verify_variant_files(variant_files(model), &final_path)?;
         } else {
             fs::rename(&partial, &final_path)
                 .map_err(|error| SpeechError::Io(error.to_string()))?;
@@ -499,9 +638,45 @@ mod tests {
                 model.family.archived(),
                 !required_files(model.family).is_empty()
             );
+            assert_eq!(model.family.archived(), !variant_files(model).is_empty());
             assert_eq!(model.family.streaming(), model.family == Family::Nemotron);
             assert_eq!(model.sha256.len(), 64, "{}", model.id);
         }
+    }
+
+    #[test]
+    fn variant_files_track_external_weights_and_verify_sizes() {
+        let directory = temp_dir("variant-ext");
+        let fp_dir = directory.join("parakeet-tdt-0.6b-v3-fp32");
+        let int8_dir = path(model("parakeet-tdt-0.6b-v3").unwrap(), &directory);
+        assert_ne!(fp_dir, int8_dir);
+
+        const FP_VARIANT: &[VariantFile] = &[
+            VariantFile::named("encoder.onnx"),
+            VariantFile::external_weights("encoder.weights", Some(5), None),
+            VariantFile::named("decoder.onnx"),
+            VariantFile::named("joiner.onnx"),
+            VariantFile::named("tokens.txt"),
+        ];
+        assert!(FP_VARIANT.iter().any(|file| file.external_weights));
+
+        fs::create_dir_all(&fp_dir).unwrap();
+        for name in ["encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"] {
+            fs::write(fp_dir.join(name), b"x").unwrap();
+        }
+        fs::write(fp_dir.join(COMPLETE_MARKER), []).unwrap();
+        assert!(
+            !folder_complete(FP_VARIANT, &fp_dir),
+            "missing external weights must fail completeness"
+        );
+        fs::write(fp_dir.join("encoder.weights"), b"123").unwrap();
+        assert!(
+            !folder_complete(FP_VARIANT, &fp_dir),
+            "size-mismatched external weights must fail completeness"
+        );
+        fs::write(fp_dir.join("encoder.weights"), b"12345").unwrap();
+        assert!(folder_complete(FP_VARIANT, &fp_dir));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[cfg(feature = "downloads")]

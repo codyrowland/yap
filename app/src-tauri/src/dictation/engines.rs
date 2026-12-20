@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use yap_app::credential_store::YapCredentials;
 use yap_app::gpu_worker::{
     AccelerationStatus, CpuLoader, EngineCacheKey, LocalEngineCache, ProcessGuard, SpawnedProcess,
-    WorkerConfig, WorkerManager, WorkerSpeechProvider, find_worker_binary,
+    WorkerConfig, WorkerHandshake, WorkerManager, WorkerSpeechProvider, find_worker_binary,
 };
 use yap_app::settings::Settings;
 use yap_app::speech::{self, Acceleration, LocalEngine, SpeechConfig, SpeechProvider};
@@ -240,6 +240,29 @@ impl Engines {
         self.worker
             .as_ref()
             .is_some_and(|manager| manager.reap_if_idle())
+    }
+
+    /// Runs a real isolated startup + `Hello` handshake against a newly activated
+    /// runtime directory so a broken install can be rolled back immediately.
+    pub fn probe_runtime_dir(
+        app_data_dir: &Path,
+        runtime_dir: &Path,
+        executable: &str,
+    ) -> Result<WorkerHandshake, String> {
+        let binary = runtime_dir.join(executable);
+        if !binary.is_file() {
+            return Err(format!("Runtime executable {executable} is missing"));
+        }
+        let log_path = app_data_dir.join("gpu-worker-probe.log");
+        let binary_for_resolver = binary;
+        let probe_manager = WorkerManager::new(
+            Arc::new(move || Some(binary_for_resolver.clone())),
+            Arc::new(move |bin, dir| spawn_helper_worker(bin, dir, &log_path)),
+            WorkerConfig::default(),
+        );
+        let result = probe_manager.probe().map_err(|error| error.message());
+        probe_manager.stop();
+        result
     }
 }
 

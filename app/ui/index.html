@@ -189,6 +189,7 @@
               <div class="what">
                 <strong>Hardware acceleration</strong>
                 <span id="accel-status">Using CPU. Optional GPU acceleration speeds up Whisper models.</span>
+                <div id="gpu-runtime-inline" style="display:flex;align-items:center;gap:10px;margin-top:8px" hidden></div>
               </div>
               <div class="seg" role="radiogroup" aria-label="Hardware acceleration">
                 <label class="seg-opt"><input type="radio" name="acceleration" value="cpu"><span>CPU only</span></label>
@@ -285,6 +286,8 @@
     let settings = null;
     let catalog = null;
     let accelStatus = null;
+    let gpuRuntime = null;
+    let gpuRuntimeFailed = false;
     let tab = 'talk';
     let openFamilies = new Set();
 
@@ -714,12 +717,95 @@
       return row;
     }
 
+    async function refreshGpuRuntime() {
+      gpuRuntime = await invoke('gpu_runtime_status').catch(() => null);
+    }
+
+    function renderGpuRuntime() {
+      const inline = $('gpu-runtime-inline');
+      inline.replaceChildren();
+      if (!gpuRuntime || gpuRuntime.state === 'unavailable') {
+        inline.hidden = true;
+        return;
+      }
+      const mode = settings.acceleration || 'cpu';
+      const eventId = `runtime:${gpuRuntime.id}`;
+      const download = downloads.active;
+
+      if (download && download.id === eventId) {
+        inline.hidden = false;
+        const progress = el('div', 'progress');
+        const bar = el('div');
+        const fill = el('span');
+        fill.style.width = download.pct + '%';
+        bar.append(fill);
+        const label = download.phase === 'verifying'
+          ? 'Verifying GPU runtime…'
+          : download.phase === 'activating'
+            ? 'Activating GPU runtime…'
+            : `Downloading GPU runtime… ${download.pct}%`;
+        progress.append(bar, el('span', null, label));
+        const cancel = el('button', 'btn btn-ghost btn-small', 'Cancel');
+        cancel.type = 'button';
+        cancel.disabled = download.phase === 'activating';
+        cancel.onclick = () => downloads.cancel(eventId).catch(say);
+        inline.append(progress, cancel);
+        return;
+      }
+
+      const controls = [];
+      // Only show an explicit install/retry button when the user already has
+      // GPU/Auto selected and an automatic install hasn't run (or failed/updated).
+      if (mode !== 'cpu' && gpuRuntime.downloadable && gpuRuntime.state !== 'installed' && gpuRuntime.state !== 'external') {
+        const sizeNote = gpuRuntime.downloadBytes > 0 ? ` (${formatBytes(gpuRuntime.downloadBytes)})` : '';
+        const actionLabel = gpuRuntime.state === 'update_available'
+          ? `Update GPU runtime${sizeNote}`
+          : gpuRuntime.state === 'damaged'
+            ? `Reinstall GPU runtime${sizeNote}`
+            : gpuRuntimeFailed
+              ? `Retry GPU runtime download${sizeNote}`
+              : `Install GPU runtime${sizeNote}`;
+        const installBtn = el('button', 'btn btn-secondary btn-small', actionLabel);
+        installBtn.type = 'button';
+        installBtn.disabled = !!download;
+        installBtn.onclick = () => {
+          gpuRuntimeFailed = false;
+          downloads.start(eventId, 'install_gpu_runtime', { id: gpuRuntime.id }).catch(say);
+        };
+        controls.push(installBtn);
+      }
+
+      if (gpuRuntime.canRemove) {
+        const sizeNote = gpuRuntime.diskBytes > 0 ? ` (${formatBytes(gpuRuntime.diskBytes)})` : '';
+        const removeBtn = el('button', 'btn btn-ghost btn-small', `Remove GPU runtime${sizeNote}`);
+        removeBtn.type = 'button';
+        removeBtn.disabled = !!download;
+        removeBtn.onclick = async () => {
+          try {
+            await invoke('remove_gpu_runtime', { id: gpuRuntime.id });
+            gpuRuntimeFailed = false;
+            await refreshGpuRuntime();
+            accelStatus = await invoke('acceleration_status').catch(() => accelStatus);
+            render();
+            say('GPU runtime removed. CPU models are unchanged.');
+          } catch (error) {
+            say(error);
+          }
+        };
+        controls.push(removeBtn);
+      }
+
+      inline.hidden = controls.length === 0;
+      inline.append(...controls);
+    }
+
     function renderAcceleration() {
       const mode = settings.acceleration || 'cpu';
       for (const radio of document.querySelectorAll('[name="acceleration"]')) radio.checked = radio.value === mode;
       const statusEl = $('accel-status');
       const adapterRow = $('gpu-adapter-row');
       const adapterSelect = $('gpu-device');
+      renderGpuRuntime();
       if (!accelStatus) {
         statusEl.textContent = mode === 'cpu'
           ? 'CPU only · GPU probing disabled.'
@@ -729,18 +815,25 @@
       }
       const backend = (accelStatus.activeBackend || 'cpu').toUpperCase();
       const device = accelStatus.activeDevice || 'CPU';
+      const activeRuntimeDownload = downloads.active && gpuRuntime && downloads.active.id === `runtime:${gpuRuntime.id}`;
       let line = '';
-      if (accelStatus.activeBackend && accelStatus.activeBackend !== 'cpu') {
+      if (activeRuntimeDownload) {
+        const gpuLabel = gpuRuntime.detectedGpu ? `${gpuRuntime.detectedGpu} detected` : 'NVIDIA GPU detected';
+        line = `${gpuLabel} · Installing optional CUDA runtime (${formatBytes(gpuRuntime.downloadBytes)} download)…`;
+      } else if (accelStatus.activeBackend && accelStatus.activeBackend !== 'cpu') {
         const badge = accelStatus.verified ? `${backend} acceleration active` : `${backend} (unverified)`;
         line = `${device} · ${badge}`;
       } else if (mode === 'cpu') {
         line = accelStatus.workerInstalled
-          ? 'CPU only · Optional GPU worker installed (idle).'
+          ? 'CPU only · Optional GPU runtime installed (idle).'
           : 'CPU only · Optional GPU acceleration is off.';
       } else {
-        line = `CPU active`;
+        line = 'CPU active';
+        if (gpuRuntime && gpuRuntime.detail) line += ` · ${gpuRuntime.detail}`;
       }
-      if (accelStatus.fallbackReason) line += ` · ${accelStatus.fallbackReason}`;
+      if (!activeRuntimeDownload && accelStatus.fallbackReason && (!gpuRuntime || !gpuRuntime.detail)) {
+        line += ` · ${accelStatus.fallbackReason}`;
+      }
       statusEl.textContent = line;
 
       const adapters = accelStatus.adapters || [];
@@ -757,7 +850,21 @@
       }
     }
     for (const radio of document.querySelectorAll('[name="acceleration"]')) {
-      radio.onchange = () => save({ acceleration: radio.value });
+      radio.onchange = async () => {
+        const nextMode = radio.value;
+        const ok = await save({ acceleration: nextMode });
+        if (!ok) return;
+        await refreshGpuRuntime();
+        renderAcceleration();
+        if (nextMode === 'cpu' || !gpuRuntime || downloads.active) return;
+        const needsInstall = (gpuRuntime.state === 'not_installed' || gpuRuntime.state === 'damaged')
+          && gpuRuntime.downloadable
+          && gpuRuntime.compatibleGpuDetected !== false;
+        if (needsInstall) {
+          gpuRuntimeFailed = false;
+          downloads.start(`runtime:${gpuRuntime.id}`, 'install_gpu_runtime', { id: gpuRuntime.id }).catch(say);
+        }
+      };
     }
     $('gpu-device').onchange = event => save({
       gpuDevice: event.target.value === '' ? null : Number(event.target.value),
@@ -783,7 +890,8 @@
         container.append(row);
       }
       const used = catalog.models.filter(m => m.path).reduce((sum, m) => sum + m.bytes, 0);
-      $('storage').textContent = `${formatBytes(used)} used by downloaded models`;
+      const runtimeUsed = gpuRuntime && gpuRuntime.diskBytes > 0 ? ` · ${formatBytes(gpuRuntime.diskBytes)} GPU runtime` : '';
+      $('storage').textContent = `${formatBytes(used)} used by downloaded models${runtimeUsed}`;
     }
     async function refreshCatalog() { catalog = await Models.catalog(); }
     $('open-models-folder').onclick = () => invoke('open_models_folder').catch(say);
@@ -944,30 +1052,49 @@
 
     // ---------- events ----------
     const downloads = Models.downloads({
-      onUpdate: id => id.startsWith('cleanup:') ? renderCleanup() : renderFamilies(),
+      onUpdate: id => {
+        if (id.startsWith('cleanup:')) renderCleanup();
+        else if (id.startsWith('runtime:')) renderAcceleration();
+        else renderFamilies();
+      },
       onFinish: async payload => {
+        if (payload.id.startsWith('runtime:')) {
+          gpuRuntimeFailed = payload.state === 'error' || payload.state === 'cancelled';
+          if (payload.error) say(payload.error);
+          else if (payload.state === 'ready') say('GPU runtime installed');
+          else if (payload.state === 'cancelled') say('GPU runtime download cancelled');
+          await refreshGpuRuntime().catch(say);
+          accelStatus = await invoke('acceleration_status').catch(() => accelStatus);
+          render();
+          return;
+        }
         if (payload.error) say(payload.error); else if (payload.state === 'ready') say('Download finished');
         await (payload.id.startsWith('cleanup:') ? refreshCleanup() : refreshCatalog()).catch(say);
         render();
       },
     });
     listen('cleanup-status', ({ payload }) => { if (cleanup) { cleanup.status = payload; renderCleanup(); } });
-    listen('acceleration-status', ({ payload }) => { accelStatus = payload; if (settings) renderAcceleration(); });
+    listen('acceleration-status', ({ payload }) => {
+      accelStatus = payload;
+      refreshGpuRuntime().then(() => { if (settings) renderAcceleration(); });
+    });
     listen('settings-changed', async () => { try { settings = await invoke('current_settings'); render(); } catch (_) {} });
     listen('dictation-preview', ({ payload }) => say(payload));
 
     // ---------- start ----------
     invoke('onboarding_needed').then(async needed => {
       if (needed) { location.replace('onboarding.html'); return; }
-      const [devices, saved, list, accel] = await Promise.all([
+      const [devices, saved, list, accel, runtime] = await Promise.all([
         invoke('microphones'),
         invoke('current_settings'),
         Models.catalog(),
         invoke('acceleration_status').catch(() => null),
+        invoke('gpu_runtime_status').catch(() => null),
       ]);
       settings = saved;
       catalog = list;
       accelStatus = accel;
+      gpuRuntime = runtime;
       await refreshCleanup().catch(say);
       devices.forEach((name, index) => $('microphone').add(new Option(name, index)));
       if (!devices.length) say('No microphones found');

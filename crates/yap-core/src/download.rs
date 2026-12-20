@@ -16,6 +16,20 @@ pub fn unpacked(folder: &Path) -> bool {
     folder.join(COMPLETE_MARKER).is_file()
 }
 
+/// Writes the completion marker used by [`unpacked`] after staged files have
+/// been extracted and verified.
+pub fn mark_complete(folder: &Path) -> Result<()> {
+    fs::write(folder.join(COMPLETE_MARKER), []).map_err(|error| SpeechError::Io(error.to_string()))
+}
+
+pub fn sha256_file(path: &Path) -> Result<(u64, String)> {
+    let mut file = File::open(path).map_err(|error| SpeechError::Io(error.to_string()))?;
+    let mut hasher = Sha256::new();
+    let bytes = std::io::copy(&mut file, &mut hasher)
+        .map_err(|error| SpeechError::Io(error.to_string()))?;
+    Ok((bytes, format!("{:x}", hasher.finalize())))
+}
+
 pub fn verify(file: &mut File, expected: &str) -> Result<()> {
     let mut hasher = Sha256::new();
     std::io::copy(file, &mut hasher).map_err(|error| SpeechError::Io(error.to_string()))?;
@@ -181,6 +195,74 @@ pub fn unpack_tar_bz2(
     })
 }
 
+/// Extracts the files `keep` accepts from `archive` into an existing `staging`
+/// directory, checking `cancelled` between entries and chunks.
+///
+/// Names are taken from the final path component only, so entries cannot escape
+/// `staging`. Duplicate flattened names are rejected.
+pub fn extract_zip_into(
+    archive: &Path,
+    staging: &Path,
+    keep: impl Fn(&str) -> bool,
+    cancelled: &AtomicBool,
+) -> Result<Vec<String>> {
+    let file = File::open(archive).map_err(|error| SpeechError::Io(error.to_string()))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|_| SpeechError::Io("Runtime archive is damaged".to_owned()))?;
+    let mut extracted = Vec::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    for index in 0..zip.len() {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(SpeechError::Cancelled);
+        }
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|_| SpeechError::Io("Runtime archive is damaged".to_owned()))?;
+        if !entry.is_file() {
+            continue;
+        }
+        let Some(name) = Path::new(entry.name())
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if !keep(&name) {
+            continue;
+        }
+        if extracted
+            .iter()
+            .any(|seen: &String| seen.eq_ignore_ascii_case(&name))
+        {
+            return Err(SpeechError::Io(format!(
+                "Runtime archive contains duplicate entry {name}"
+            )));
+        }
+        let mut output = File::create(staging.join(&name))
+            .map_err(|error| SpeechError::Io(error.to_string()))?;
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(SpeechError::Cancelled);
+            }
+            let count = entry
+                .read(&mut buffer)
+                .map_err(|_| SpeechError::Io("Could not unpack archive".to_owned()))?;
+            if count == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..count])
+                .map_err(|error| SpeechError::Io(error.to_string()))?;
+        }
+        output
+            .sync_all()
+            .map_err(|error| SpeechError::Io(error.to_string()))?;
+        extracted.push(name);
+    }
+    Ok(extracted)
+}
+
 /// Unpacks the files `keep` accepts from a verified zip into `destination`;
 /// `required` must be among them. Names are taken from the final path
 /// component only, so entries cannot escape the folder.
@@ -190,32 +272,9 @@ pub fn unpack_zip(
     keep: impl Fn(&str) -> bool,
     required: &str,
 ) -> Result<()> {
+    let never = AtomicBool::new(false);
     into_folder(destination, |staging| {
-        let file = File::open(archive).map_err(|error| SpeechError::Io(error.to_string()))?;
-        let mut zip = zip::ZipArchive::new(file)
-            .map_err(|_| SpeechError::Io("Runtime archive is damaged".to_owned()))?;
-        for index in 0..zip.len() {
-            let mut entry = zip
-                .by_index(index)
-                .map_err(|_| SpeechError::Io("Runtime archive is damaged".to_owned()))?;
-            if !entry.is_file() {
-                continue;
-            }
-            let Some(name) = Path::new(entry.name())
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            if !keep(&name) {
-                continue;
-            }
-            let mut output = File::create(staging.join(&name))
-                .map_err(|error| SpeechError::Io(error.to_string()))?;
-            std::io::copy(&mut entry, &mut output)
-                .map_err(|_| SpeechError::Io("Could not unpack archive".to_owned()))?;
-        }
+        extract_zip_into(archive, staging, keep, &never)?;
         if !staging.join(required).is_file() {
             return Err(SpeechError::Io(format!(
                 "Runtime archive is missing {required}"
@@ -242,6 +301,12 @@ mod tests {
             )
             .is_ok()
         );
+        let (bytes, hash) = sha256_file(&path).unwrap();
+        assert_eq!(bytes, 3);
+        assert_eq!(
+            hash,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         file.rewind().unwrap();
         assert!(matches!(
             verify(
@@ -261,5 +326,32 @@ mod tests {
                 .unwrap(),
             "parakeet-tdt-0.6b-v3.unpacking"
         );
+    }
+
+    #[test]
+    fn extract_zip_into_honors_cancel_and_rejects_duplicates() {
+        let dir = std::env::temp_dir().join(format!("yap-zip-extract-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("dup.zip");
+        {
+            let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("a/worker.exe", options).unwrap();
+            zip.write_all(b"first").unwrap();
+            zip.start_file("b/worker.exe", options).unwrap();
+            zip.write_all(b"second").unwrap();
+            zip.finish().unwrap();
+        }
+        let staging = dir.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let err = extract_zip_into(&archive, &staging, |_| true, &cancelled).unwrap_err();
+        assert!(err.is_cancelled());
+
+        let err =
+            extract_zip_into(&archive, &staging, |_| true, &AtomicBool::new(false)).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

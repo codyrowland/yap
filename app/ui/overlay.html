@@ -42,7 +42,6 @@
     <span class="label" id="label"></span>
     <span class="detail" id="detail"></span>
     <span class="time" id="time"></span>
-    <button class="btn outline" id="cancel" type="button" title="Discard recording">Cancel</button>
     <button class="btn stop" id="stop" type="button" title="Stop and transcribe">Stop</button>
     <button class="btn outline" id="undo" type="button">Undo</button>
     <span class="scan" id="scan"><i></i></span>
@@ -86,7 +85,7 @@
     }
 
     const show = (ids, on) => ids.forEach(id => $(id).toggleAttribute('hidden', !on));
-    const all = ['rec', 'cpu', 'check', 'warn', 'wave', 'detail', 'time', 'cancel', 'stop', 'undo', 'scan'];
+    const all = ['rec', 'cpu', 'check', 'warn', 'wave', 'detail', 'time', 'stop', 'undo', 'scan'];
 
     function tick() {
       const seconds = Math.floor((Date.now() - started) / 1000);
@@ -108,7 +107,6 @@
         started = Date.now();
         levels.fill(0);
         partial = '';
-        show(['cancel'], true);
         show(['stop'], state.toggle);
         if (minimal) {
           show(['wave'], true);
@@ -154,11 +152,9 @@
       invoke('overlay_drawn', { check: payload, stage: 'received', visibility: document.visibilityState }).catch(() => {});
       requestAnimationFrame(() => invoke('overlay_drawn', { check: payload, stage: 'drawn', visibility: document.visibilityState }).catch(() => {}));
     });
-    for (const action of ['cancel', 'stop']) {
-      $(action).onclick = () => {
-        if (recording) invoke('overlay_' + action, { id: recording.id }).catch(error => report(error));
-      };
-    }
+    $('stop').onclick = () => {
+      if (recording) invoke('overlay_stop', { id: recording.id }).catch(error => report(error));
+    };
     $('undo').onclick = () => invoke('overlay_undo').catch(() => {});
     render({ state: 'hidden' });
     report(`loaded (${document.visibilityState})`);

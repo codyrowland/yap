@@ -1,6 +1,7 @@
 pub mod cleanup;
 pub mod coordinator;
 pub mod credential_store;
+pub mod gpu_runtime;
 pub mod gpu_worker;
 pub mod history;
 pub mod replacements;
