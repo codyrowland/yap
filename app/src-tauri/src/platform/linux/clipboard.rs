@@ -12,7 +12,7 @@ use x11_dl::xlib::{
 use x11_dl::xtest::Xf86vmode as XTest;
 
 use super::x11::X;
-use crate::platform::PasteResult;
+use crate::platform::{PasteGuard, PasteResult};
 
 const CONTROL_L: u64 = 0xffe3;
 const KEY_V: u64 = 0x76;
@@ -41,7 +41,7 @@ const SKIPPED_TARGETS: [&str; 7] = [
 ];
 
 enum Command {
-    Paste(String, Sender<PasteResult>),
+    Paste(String, PasteGuard, Sender<PasteResult>),
 }
 
 #[derive(Clone)]
@@ -465,23 +465,29 @@ impl Clipboard {
         items
     }
 
-    fn paste(&mut self, text: &str) -> PasteResult {
+    fn paste(&mut self, text: &str, guard: PasteGuard) -> PasteResult {
+        let owner = self.owner();
         let saved = match self.save() {
             Ok(saved) => saved,
             Err(reason) => return PasteResult::Unavailable(reason),
         };
-        if !self.take_ownership(self.text_items(text)) {
+        if !guard.ready() || self.owner() != owner || !self.take_ownership(self.text_items(text)) {
             return PasteResult::Failed;
         }
 
         self.transcript_served = false;
-        let sent = chord(&self.x, &self.xtest, KEY_V);
+        let sent = guard.send(
+            || self.owner() == self.window,
+            || chord(&self.x, &self.xtest, KEY_V),
+        );
         let deadline = Instant::now() + PASTE_TIMEOUT;
         while sent && !self.transcript_served && Instant::now() < deadline {
             self.pump();
             std::thread::sleep(POLL);
         }
-        self.pump_for(PASTE_SETTLE);
+        if sent {
+            self.pump_for(PASTE_SETTLE);
+        }
 
         if self.owner() == self.window {
             if saved.is_empty() {
@@ -510,8 +516,8 @@ fn run(commands: Receiver<Command>) {
     };
     loop {
         match commands.recv_timeout(POLL) {
-            Ok(Command::Paste(text, reply)) => {
-                let _ = reply.send(clipboard.paste(&text));
+            Ok(Command::Paste(text, guard, reply)) => {
+                let _ = reply.send(clipboard.paste(&text, guard));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 clipboard.pump();
@@ -530,10 +536,10 @@ fn commands() -> &'static Sender<Command> {
     })
 }
 
-pub fn paste(text: &str) -> PasteResult {
+pub fn paste(text: &str, guard: PasteGuard) -> PasteResult {
     let (reply, result) = mpsc::channel();
     if commands()
-        .send(Command::Paste(text.to_owned(), reply))
+        .send(Command::Paste(text.to_owned(), guard, reply))
         .is_err()
     {
         return PasteResult::Unavailable("no X11 display".to_owned());

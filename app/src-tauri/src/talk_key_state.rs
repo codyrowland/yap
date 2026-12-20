@@ -9,7 +9,7 @@ use crate::platform::keyboard_hook::{self, KeyboardHook};
 pub enum Event {
     Pressed(Option<WindowId>),
     Released,
-    Cancelled,
+    Cancelled(Option<u64>),
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -79,7 +79,7 @@ pub fn on_key(
     let event = event.map(|event| match event {
         talk_keys::Event::Pressed => Event::Pressed(foreground()),
         talk_keys::Event::Released => Event::Released,
-        talk_keys::Event::Cancelled => Event::Cancelled,
+        talk_keys::Event::Cancelled => Event::Cancelled(None),
     });
     if let Some(event) = &event
         && let Some(sender) = SENDER.get()
@@ -146,6 +146,16 @@ pub fn finish() {
 
 pub fn toggle_active() -> bool {
     state().is_ok_and(|state| state.toggle_active())
+}
+
+/// Serialize discard with key events so the next recording cannot start
+/// until microphone and overlay cleanup have finished.
+pub fn request_cancel(expected: Option<u64>) -> Result<(), String> {
+    SENDER
+        .get()
+        .ok_or("Hotkey is not installed")?
+        .send(Event::Cancelled(expected))
+        .map_err(|_| "Talk-key listener stopped".to_owned())
 }
 
 pub fn request_stop() -> bool {

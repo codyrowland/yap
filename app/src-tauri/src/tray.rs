@@ -72,7 +72,8 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let history = MenuItem::with_id(app, "history", "History…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Yap", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&history, &settings, &quit])?;
+    let cancel = MenuItem::with_id(app, "cancel", "Cancel recording", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&history, &settings, &cancel, &quit])?;
     if cfg!(target_os = "linux") {
         let popover = MenuItem::with_id(app, "popover", "Quick settings…", true, None::<&str>)?;
         menu.prepend(&popover)?;
@@ -92,6 +93,9 @@ pub fn install(app: &App) -> tauri::Result<()> {
             }
             "history" => {
                 let _ = show_main(app, "history");
+            }
+            "cancel" => {
+                let _ = crate::talk_key_state::request_cancel(None);
             }
             "quit" => crate::shutdown(app),
             "popover" => {

@@ -11,11 +11,20 @@ use windows::Win32::UI::Accessibility::{
 
 use super::input::{Destination, focused_destination};
 
-fn same_element(automation: &IUIAutomation, original: &IUIAutomationElement) -> bool {
+fn same_element(
+    automation: &IUIAutomation,
+    original: &IUIAutomationElement,
+    check_editable: bool,
+) -> bool {
     unsafe {
-        automation
-            .GetFocusedElement()
-            .ok()
+        // Poll identity cheaply. Re-read the field type and password flag
+        // at submission even if the UI Automation element has not changed.
+        let current = if check_editable {
+            focused_edit(automation).ok()
+        } else {
+            automation.GetFocusedElement().ok()
+        };
+        current
             .and_then(|current| automation.CompareElements(original, &current).ok())
             .is_some_and(|same| same.as_bool())
     }
@@ -102,7 +111,7 @@ impl FieldWatch {
                 // `Err` holds why the current recording can no longer insert.
                 let mut watch: Result<Watch, (u64, String)> = Err((0, "not started".to_owned()));
                 // Re-checks the watched field; returns why it is no longer valid.
-                let refresh = |watch: &mut Watch| -> Result<(), String> {
+                let refresh = |watch: &mut Watch, check_editable: bool| -> Result<(), String> {
                     if Some(&watch.target) != focused_destination().as_ref() {
                         return Err("focus moved to another window or control".to_owned());
                     }
@@ -110,7 +119,7 @@ impl FieldWatch {
                         return Ok(());
                     }
                     match &watch.element {
-                        Some(first) if same_element(&automation, first) => Ok(()),
+                        Some(first) if same_element(&automation, first, check_editable) => Ok(()),
                         Some(_) => Err("focus moved to another field".to_owned()),
                         None => match focused_edit(&automation) {
                             Ok(element) => {
@@ -141,13 +150,15 @@ impl FieldWatch {
                                         started: Instant::now(),
                                         last_miss: String::new(),
                                     };
-                                    refresh(&mut next).map(|()| next).map_err(|why| (id, why))
+                                    refresh(&mut next, false)
+                                        .map(|()| next)
+                                        .map_err(|why| (id, why))
                                 }
                             };
                         }
                         Ok(Command::Check(id)) => {
                             let verified = match &mut watch {
-                                Ok(current) if current.id == id => match refresh(current) {
+                                Ok(current) if current.id == id => match refresh(current, true) {
                                     Ok(())
                                         if current.target.native_edit()
                                             || current.element.is_some() =>
@@ -164,12 +175,11 @@ impl FieldWatch {
                                 _ => Err("a different recording was being watched".to_owned()),
                             };
                             let _ = responses.send(Outcome { id, verified });
-                            watch = Err((0, "not started".to_owned()));
                         }
                         Ok(Command::Cancel) => watch = Err((0, "cancelled".to_owned())),
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if let Ok(current) = &mut watch
-                                && let Err(why) = refresh(current)
+                                && let Err(why) = refresh(current, false)
                             {
                                 watch = Err((current.id, why));
                             }

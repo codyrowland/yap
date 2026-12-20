@@ -27,6 +27,12 @@ Use a disposable document and sample text. For each run, record the build revisi
 
 On each desktop, launch the AppImage, open Settings and History from the tray, download a model and try offline dictation. Test a saved credential with a disposable account, then remove it. If `pactl` is available, check that muting preserves the original speaker state.
 
+## Cancellation and paste
+
+- With a controlled test endpoint, choose **Cancel** while recording in hold and toggle modes. Repeat with the minimal bar and with **Cancel recording** in the tray menu while the overlay is disabled. Release any held shortcut. Verify no request, insertion or history entry occurs and the next recording works.
+- Choose **Stop** in toggle mode. Verify one request and one insertion. Cancel another job as its result arrives and check that the sample transcript never appears in `yap.log`.
+- On X11, use a slow clipboard source. Change fields while Yap reads the existing formats. Check that neither field receives text, the original clipboard survives and no typing fallback occurs. Repeat with a new copy during the delay.
+
 ## Wayland focus and clipboard
 
 Use a native editor, a browser text box and a terminal with an empty prompt. Use harmless text without commands or line breaks.

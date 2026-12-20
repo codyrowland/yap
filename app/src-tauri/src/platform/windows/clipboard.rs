@@ -9,7 +9,7 @@
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
+use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber, GetOpenClipboardWindow,
@@ -24,8 +24,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, VIRTUAL_KEY, VK_CONTROL,
 };
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
+
 use super::input::window_process_name;
-use crate::platform::PasteResult;
+use crate::platform::{PasteGuard, PasteResult};
 
 const VK_V: VIRTUAL_KEY = 0x56;
 const VK_Z: VIRTUAL_KEY = 0x5A;
@@ -39,13 +41,66 @@ struct Format {
     data: Vec<u8>,
 }
 
+// Each paste has a unique, non-activating owner. Opening with a null HWND
+// would leave no owner to check after EmptyClipboard.
+struct Owner(HWND);
+
+impl Owner {
+    fn new() -> Option<Self> {
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        (!window.is_null()).then(|| Self(window))
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.0) };
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Version {
+    owner: HWND,
+    sequence: u32,
+}
+
+impl Version {
+    fn current() -> Self {
+        unsafe {
+            Self {
+                owner: GetClipboardOwner(),
+                sequence: GetClipboardSequenceNumber(),
+            }
+        }
+    }
+
+    fn matches(self, current: Self) -> bool {
+        self.sequence != 0 && self == current
+    }
+}
+
 struct Open;
 
 impl Open {
-    fn new() -> Option<Self> {
+    fn new(owner: &Owner) -> Option<Self> {
         let deadline = Instant::now() + OPEN_TIMEOUT;
         loop {
-            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            if unsafe { OpenClipboard(owner.0) } != 0 {
                 return Some(Self);
             }
             if Instant::now() >= deadline {
@@ -251,8 +306,11 @@ fn chord(letter: VIRTUAL_KEY) -> bool {
 
 /// Pastes `text` into the focused field and restores the previous clipboard,
 /// unless the user copied something new in the meantime.
-pub fn paste(text: &str) -> PasteResult {
-    let Some(open) = Open::new() else {
+pub fn paste(text: &str, guard: PasteGuard) -> PasteResult {
+    let Some(owner) = Owner::new() else {
+        return PasteResult::Unavailable("could not create clipboard owner".to_owned());
+    };
+    let Some(open) = Open::new(&owner) else {
         let holder = window_process_name(unsafe { GetOpenClipboardWindow() });
         return PasteResult::Unavailable(format!("clipboard busy, held open by {holder}"));
     };
@@ -260,16 +318,26 @@ pub fn paste(text: &str) -> PasteResult {
         Ok(saved) => saved,
         Err(reason) => return PasteResult::Unavailable(reason),
     };
-    if !put(&open, &[text_format(text)]) {
+    if !guard.ready() {
+        return PasteResult::Failed;
+    }
+    let written = put(&open, &[text_format(text)]);
+    let ours = Version::current();
+    if !written || ours.owner != owner.0 || ours.sequence == 0 {
+        if ours.owner == owner.0 {
+            put(&open, &saved);
+        }
         return PasteResult::Failed;
     }
     drop(open);
-    let ours = unsafe { GetClipboardSequenceNumber() };
-
-    let sent = chord(VK_V);
-    std::thread::sleep(PASTE_SETTLE);
-    if unsafe { GetClipboardSequenceNumber() } == ours
-        && let Some(open) = Open::new()
+    let sent = guard.send(|| ours.matches(Version::current()), || chord(VK_V));
+    if sent {
+        std::thread::sleep(PASTE_SETTLE);
+    }
+    // Open can block behind a different writer. Check only after acquiring
+    // exclusive access and keep it through the entire restore.
+    if let Some(open) = Open::new(&owner)
+        && ours.matches(Version::current())
     {
         put(&open, &saved);
     }
@@ -284,4 +352,31 @@ pub fn paste(text: &str) -> PasteResult {
 /// Sends Ctrl+Z to the focused app.
 pub fn undo() -> bool {
     chord(VK_Z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_requires_the_same_owner_and_sequence_after_reopening() {
+        let ours = Version {
+            owner: std::ptr::dangling_mut::<u8>().cast(),
+            sequence: 41,
+        };
+        assert!(ours.matches(ours));
+        assert!(!ours.matches(Version {
+            sequence: 42,
+            ..ours
+        }));
+        assert!(!ours.matches(Version {
+            owner: std::ptr::null_mut(),
+            ..ours
+        }));
+        let unknown = Version {
+            sequence: 0,
+            ..ours
+        };
+        assert!(!unknown.matches(unknown));
+    }
 }

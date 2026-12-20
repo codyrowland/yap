@@ -31,7 +31,9 @@ There's no analytics, no telemetry and no account. Once you've downloaded a loca
 
 1. Hold **Ctrl + Space** and talk.
 2. Let go and keep the field focused while Yap inserts your words.
-3. To cancel while recording, press **Esc** or use the recording bar. On Wayland, use the bar. After insertion, **Undo** is briefly available on the overlay.
+3. To discard audio while recording, choose **Cancel** on the full or minimal recording bar, or **Cancel recording** in the tray menu. **Esc** also works outside Wayland. In toggle mode, **Stop** ends recording and sends the audio to your selected engine for transcription.
+
+After insertion, **Undo** is briefly available on the full overlay. Undo cannot recall audio already sent to a remote provider.
 
 For longer stuff, tap **Ctrl + Shift + Space** to start and tap it again when you're done (up to 5 minutes). Don't like those keys? Change them in Settings.
 
@@ -95,7 +97,7 @@ Yap needs the Accessibility permission to hear your talk keys and type into othe
 Look for `Yap_x.y.z_amd64.AppImage` in the [release assets](https://github.com/codyrowland/yap/releases). If the release includes it, download it, make it executable with `chmod +x Yap_x.y.z_amd64.AppImage` and run `./Yap_x.y.z_amd64.AppImage`. Replace `x.y.z` with the downloaded version. Keep the file somewhere you can write to so Yap can update it in place.
 
 - **X11** supports typing and pasting. If your desktop offers an Xorg session, try it when Wayland permissions or field checks prevent dictation.
-- **Wayland** targets GNOME 48 or later. KDE Plasma 6 remains unverified. During setup, allow the talk keys, remote keyboard interaction and clipboard access. Yap uses paste for other apps even when you select typing. Use the recording bar to cancel.
+- **Wayland** targets GNOME 48 or later. KDE Plasma 6 remains unverified. During setup, allow the talk keys, remote keyboard interaction and clipboard access. Yap uses paste for other apps even when you select typing. Use **Cancel** on the recording bar or **Cancel recording** in the tray menu.
 
 **If Wayland won't paste**, click back into an editable field before pressing the talk key. Keep it focused through any permission prompts. Yap checks the original window and field through Linux accessibility services (AT-SPI) before pasting or undoing. It skips the action if it can't confirm the target or detects a password field. Some apps don't expose enough accessibility information.
 

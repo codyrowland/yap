@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager};
 
-use super::{begin_recording, cancel_recording, fail, insert_transcript, notify, stop_recording};
+use super::{
+    Stopped, begin_recording, cancel_recording, fail, insert_transcript, notify, stop_recording,
+};
 use crate::overlay::{self, Overlay};
 use crate::platform::{self, FieldWatch, WindowId};
 use crate::state::{SessionState, Target};
@@ -61,15 +63,14 @@ fn on_released(handle: &AppHandle) {
         if cancelled.load(Ordering::Relaxed) {
             return;
         }
-        let still_active = handle
-            .state::<SessionState>()
-            .lock()
-            .is_ok_and(|session| session.coordinator.is_active(id));
         match result {
-            Ok(_) if still_active => {
+            Ok(Stopped::Ready) => {
+                // Insertion checks the job ID again under the session lock.
                 insert_transcript(handle, id).await;
             }
-            Ok(text) | Err(text) => fail(&handle, text),
+            Ok(Stopped::Silent) => fail(&handle, "No meaningful audio".to_owned()),
+            Ok(Stopped::Discarded) => {}
+            Err(error) => fail(&handle, error),
         }
     });
 }
@@ -86,10 +87,8 @@ pub fn run_talk_key_events(
             match event {
                 talk_key_state::Event::Pressed(window) => on_pressed(&handle, window),
                 talk_key_state::Event::Released => on_released(&handle),
-                talk_key_state::Event::Cancelled => {
-                    let _ = cancel_recording(handle.state::<SessionState>().inner(), &handle);
-                    talk_key_state::finish();
-                    notify(&handle, "Cancelled");
+                talk_key_state::Event::Cancelled(expected) => {
+                    let _ = cancel_recording(&handle, expected);
                 }
             }
         }

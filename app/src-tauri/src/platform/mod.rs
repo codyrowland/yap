@@ -17,6 +17,8 @@ use macos as imp;
 use windows as imp;
 
 use std::process::ExitStatus;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::WebviewWindow;
 use yap_app::credential_store::CredentialStore;
@@ -84,32 +86,56 @@ pub fn modifiers_released() -> bool {
     imp::input::modifiers_released()
 }
 
+/// Carried into the clipboard worker so blocking snapshot operations cannot
+/// separate the last field check from the paste shortcut.
+#[derive(Clone)]
+struct PasteGuard {
+    cancelled: Arc<AtomicBool>,
+    focused: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl PasteGuard {
+    fn ready(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+            && (self.focused)()
+            && !self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn send(&self, owns: impl FnOnce() -> bool, chord: impl FnOnce() -> bool) -> bool {
+        self.ready() && owns() && !self.cancelled.load(Ordering::Acquire) && chord()
+    }
+}
+
 pub fn insert(
     text: &str,
     method: yap_app::settings::Insertion,
-    target: &Destination,
-    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    target: Destination,
+    cancelled: Arc<AtomicBool>,
+    field_check: impl Fn() -> bool + Send + Sync + 'static,
 ) -> bool {
     use yap_app::settings::Insertion;
-    let ready = || !cancelled.load(std::sync::atomic::Ordering::Acquire) && still_focused(target);
-    if !ready() {
+    if cancelled.load(Ordering::Acquire) || !still_focused(&target) {
         return false;
     }
     #[cfg(target_os = "linux")]
     if linux::wayland() {
         return matches!(
-            linux::remote::paste(text, target, cancelled),
+            linux::remote::paste(text, &target, cancelled),
             PasteResult::Pasted
         );
     }
+    let guard = PasteGuard {
+        cancelled,
+        focused: Arc::new(move || field_check() && still_focused(&target)),
+    };
     if method == Insertion::Type {
-        return imp::input::type_text(text);
+        return guard.ready() && imp::input::type_text(text);
     }
-    match imp::clipboard::paste(text) {
+    match imp::clipboard::paste(text, guard.clone()) {
         PasteResult::Pasted => true,
         PasteResult::Unavailable(reason) => {
             crate::logfile::write(&format!("paste unavailable ({reason}); trying typing"));
-            ready() && imp::input::type_text(text)
+            guard.ready() && imp::input::type_text(text)
         }
         PasteResult::Failed => false,
     }
@@ -164,4 +190,49 @@ pub fn activate_window(window: &WebviewWindow) {
 
 pub fn missing_runtime(exit: &ExitStatus) -> Option<&'static str> {
     imp::helper_process::missing_runtime(exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_rechecks_focus_and_ownership_after_clipboard_preparation() {
+        let focused = Arc::new(AtomicBool::new(true));
+        let check = Arc::clone(&focused);
+        let guard = PasteGuard {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            focused: Arc::new(move || check.load(Ordering::Acquire)),
+        };
+        assert!(guard.ready());
+        let worker = guard.clone();
+        focused.store(false, Ordering::Release);
+        assert!(!worker.send(|| true, || panic!("pasted into another field")));
+        assert!(!guard.ready(), "typing fallback also requires focus");
+        focused.store(true, Ordering::Release);
+        assert!(!worker.send(|| false, || panic!("pasted newer clipboard contents")));
+        assert!(worker.send(|| true, || true));
+        assert!(!worker.send(
+            || {
+                guard.cancelled.store(true, Ordering::Release);
+                true
+            },
+            || panic!("cancelled while checking clipboard ownership")
+        ));
+    }
+
+    #[test]
+    fn cancellation_during_a_blocking_field_check_suppresses_paste() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancelled);
+        let guard = PasteGuard {
+            cancelled,
+            focused: Arc::new(move || {
+                flag.store(true, Ordering::Release);
+                true
+            }),
+        };
+        assert!(!guard.send(|| true, || panic!("cancelled paste")));
+        assert!(!guard.ready());
+    }
 }

@@ -147,6 +147,7 @@ fn main() {
             onboarding::onboarding_permissions,
             onboarding::complete_onboarding,
             overlay::overlay_stop,
+            overlay::overlay_cancel,
             overlay::overlay_undo,
             overlay::overlay_drawn,
             overlay::overlay_log,

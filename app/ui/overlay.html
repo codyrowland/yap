@@ -25,7 +25,7 @@
       background: rgba(var(--rgb-bg), .14); }
     .scan i { position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: 3px; background: var(--color-accent); animation: scan 1.4s ease-in-out infinite; }
     @keyframes scan { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
-    .bar .btn { height: 36px; padding: 0 16px; border: 0; border-radius: 999px; font-size: 13px; font-weight: 600; }
+    .bar .btn { flex: none; height: 36px; padding: 0 13px; border: 0; border-radius: 999px; font-size: 13px; font-weight: 600; }
     .stop { color: var(--color-text); background: var(--color-bg); }
     .outline { color: var(--color-bg); background: transparent; box-shadow: inset 0 0 0 1px rgba(var(--rgb-bg), .35); }
     .outline:hover { background: rgba(var(--rgb-bg), .12); }
@@ -42,7 +42,8 @@
     <span class="label" id="label"></span>
     <span class="detail" id="detail"></span>
     <span class="time" id="time"></span>
-    <button class="btn stop" id="stop" type="button">Stop</button>
+    <button class="btn outline" id="cancel" type="button" title="Discard recording">Cancel</button>
+    <button class="btn stop" id="stop" type="button" title="Stop and transcribe">Stop</button>
     <button class="btn outline" id="undo" type="button">Undo</button>
     <span class="scan" id="scan"><i></i></span>
   </div>
@@ -85,7 +86,7 @@
     }
 
     const show = (ids, on) => ids.forEach(id => $(id).toggleAttribute('hidden', !on));
-    const all = ['rec', 'cpu', 'check', 'warn', 'wave', 'detail', 'time', 'stop', 'undo', 'scan'];
+    const all = ['rec', 'cpu', 'check', 'warn', 'wave', 'detail', 'time', 'cancel', 'stop', 'undo', 'scan'];
 
     function tick() {
       const seconds = Math.floor((Date.now() - started) / 1000);
@@ -107,13 +108,14 @@
         started = Date.now();
         levels.fill(0);
         partial = '';
+        show(['cancel'], true);
+        show(['stop'], state.toggle);
         if (minimal) {
           show(['wave'], true);
           return;
         }
         show(['rec', 'wave', 'time'], true);
         renderRecordingLabel();
-        show(['stop'], state.toggle);
         tick();
         ticker = setInterval(tick, 250);
       } else if (state.state === 'transcribing') {
@@ -152,7 +154,11 @@
       invoke('overlay_drawn', { check: payload, stage: 'received', visibility: document.visibilityState }).catch(() => {});
       requestAnimationFrame(() => invoke('overlay_drawn', { check: payload, stage: 'drawn', visibility: document.visibilityState }).catch(() => {}));
     });
-    $('stop').onclick = () => invoke('overlay_stop').catch(() => {});
+    for (const action of ['cancel', 'stop']) {
+      $(action).onclick = () => {
+        if (recording) invoke('overlay_' + action, { id: recording.id }).catch(error => report(error));
+      };
+    }
     $('undo').onclick = () => invoke('overlay_undo').catch(() => {});
     render({ state: 'hidden' });
     report(`loaded (${document.visibilityState})`);

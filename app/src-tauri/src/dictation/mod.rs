@@ -16,7 +16,7 @@ use yap_app::coordinator::Settings as JobSettings;
 
 use crate::overlay::{self, Overlay};
 use crate::platform::FieldWatch;
-use crate::state::{SessionState, SharedSettings, Target, lock};
+use crate::state::{Session, SessionState, SharedSettings, Target, lock};
 use crate::{audio, talk_key_state};
 
 pub use engines::{Engines, preload, unload};
@@ -125,11 +125,20 @@ async fn polish(app: &AppHandle, text: String, cancelled: &Arc<AtomicBool>) -> S
     }
 }
 
-pub async fn stop_recording(
+// Only the coordinator holds a successful transcript. Completion notices
+// must never carry dictated text into the error or diagnostic channel.
+#[derive(Debug, PartialEq, Eq)]
+enum Stopped {
+    Ready,
+    Silent,
+    Discarded,
+}
+
+async fn stop_recording(
     session: State<'_, SessionState>,
     app: AppHandle,
     expected: u64,
-) -> Result<String, String> {
+) -> Result<Stopped, String> {
     let session = Arc::clone(session.inner());
     let (id, capture, muted, cancelled, cleanup, replacements) = {
         let mut session = lock(&session)?;
@@ -138,7 +147,7 @@ pub async fn stop_recording(
             .active_id()
             .ok_or("No recording is active")?;
         if expected != id {
-            return Err("Cancelled".to_owned());
+            return Ok(Stopped::Discarded);
         }
         let cancelled = session
             .coordinator
@@ -166,7 +175,7 @@ pub async fn stop_recording(
     let (request, audio) = {
         let mut session = lock(&session)?;
         if !session.coordinator.is_active(id) || cancelled.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
+            return Ok(Stopped::Discarded);
         }
 
         let recording = match recording {
@@ -185,7 +194,7 @@ pub async fn stop_recording(
         if !audio::meaningful_audio(&normalized) {
             crate::logfile::write(&format!("recording {id}: no meaningful audio"));
             session.coordinator.release(id, None, Instant::now());
-            return Ok("No meaningful audio".to_owned());
+            return Ok(Stopped::Silent);
         }
 
         let Some(request) = session
@@ -229,19 +238,24 @@ pub async fn stop_recording(
     };
     let result = result.map(|text| yap_app::replacements::apply(&text, &replacements));
     let mut session = lock(&session)?;
+    finish_transcription(&mut session, id, result)
+}
+
+fn finish_transcription(
+    session: &mut Session,
+    id: u64,
+    result: Result<String, String>,
+) -> Result<Stopped, String> {
     if !session.coordinator.is_active(id) {
-        return Err("Cancelled".to_owned());
+        return Ok(Stopped::Discarded);
     }
 
     match result {
-        Ok(text)
-            if session
-                .coordinator
-                .transcript(id, text.clone(), Instant::now()) =>
-        {
-            Ok(text)
-        }
-        Ok(_) => Err("Transcription was empty or timed out".to_owned()),
+        Ok(text) => session
+            .coordinator
+            .transcript(id, text, Instant::now())
+            .then_some(Stopped::Ready)
+            .ok_or_else(|| "Transcription was empty or timed out".to_owned()),
         Err(error) => {
             session.coordinator.fail(id);
             Err(error)
@@ -249,16 +263,27 @@ pub async fn stop_recording(
     }
 }
 
-pub fn cancel_recording(session: &SessionState, app: &AppHandle) -> Result<(), String> {
-    overlay::hide(app);
-    app.state::<LiveState>().clear();
-    let mut session = lock(session)?;
-    session.coordinator.cancel_current();
-    session.capture = None;
+pub fn cancel_recording(app: &AppHandle, expected: Option<u64>) -> Result<(), String> {
+    let state = app.state::<SessionState>();
+    let mut session = lock(&state)?;
+    let id = expected
+        .or_else(|| session.coordinator.active_id())
+        .ok_or("No active recording")?;
+    if !session.coordinator.cancel(id) {
+        return Err("Recording is no longer active".to_owned());
+    }
+    let capture = session.capture.take();
     let muted = session.muted.take();
+    talk_key_state::finish();
+    app.state::<LiveState>().clear();
+    if let Ok(verifier) = app.state::<Arc<Mutex<FieldWatch>>>().lock() {
+        verifier.cancel();
+    }
     drop(session);
+    drop(capture);
     drop(muted);
-    lock(app.state::<Arc<Mutex<FieldWatch>>>().inner())?.cancel();
+    overlay::hide(app);
+    notify(app, "Cancelled");
     Ok(())
 }
 
@@ -281,4 +306,45 @@ fn fail(app: &AppHandle, message: String) {
         );
     }
     notify(app, message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yap_app::coordinator::Decision;
+    use yap_app::speech::SpeechConfig;
+
+    #[test]
+    fn cancellation_on_either_side_of_completion_never_returns_transcript_text() {
+        let mut session = Session::new();
+        let settings = JobSettings {
+            microphone_index: 0,
+            speech: SpeechConfig::local("test.bin".into()),
+            remote_api_key_env: None,
+            language: None,
+        };
+        let now = Instant::now();
+        let first = session
+            .coordinator
+            .start(settings.clone(), Some(Target::Yap), now)
+            .unwrap();
+        session.coordinator.release(first, Some(1.0), now).unwrap();
+        let notice = finish_transcription(&mut session, first, Ok("private words".into()));
+        assert!(session.coordinator.cancel(first));
+        assert_eq!(notice, Ok(Stopped::Ready));
+        assert_eq!(
+            session.coordinator.begin_insert(first, true),
+            Decision::None
+        );
+
+        let next = session
+            .coordinator
+            .start(settings, Some(Target::Yap), now)
+            .unwrap();
+        assert_eq!(
+            finish_transcription(&mut session, first, Ok("late private words".into())),
+            Ok(Stopped::Discarded)
+        );
+        assert!(session.coordinator.is_active(next));
+    }
 }

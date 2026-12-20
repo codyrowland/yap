@@ -131,7 +131,6 @@ impl FieldWatch {
                             _ => Err("a different recording was being watched".to_owned()),
                         };
                         let _ = responses.send(Outcome { id, verified });
-                        watch = Err((0, "not started".to_owned()));
                     }
                     Ok(Command::Cancel) => watch = Err((0, "cancelled".to_owned())),
                     Err(mpsc::RecvTimeoutError::Timeout) => {

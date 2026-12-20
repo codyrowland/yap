@@ -242,8 +242,7 @@ pub fn listen(app: AppHandle) {
                         Ok(if inserted { "inserted" } else { "not_inserted" }.to_owned())
                     }
                 }
-                "cancel" => cancel_recording(app.state::<SessionState>().inner(), &app)
-                    .map(|()| "cancelled".to_owned()),
+                "cancel" => cancel_recording(&app, last_id).map(|()| "cancelled".to_owned()),
                 "late" => {
                     let state = app.state::<SessionState>();
                     let mut session = state.lock().unwrap();

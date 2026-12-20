@@ -33,7 +33,6 @@ pub async fn insert_transcript(app: AppHandle, id: u64) -> bool {
     };
     // `None`: the dictation was cancelled or Yap is exiting; say nothing.
     let Some(result) = result else {
-        talk_key_state::finish();
         return false;
     };
     crate::logfile::write(&format!(
@@ -127,7 +126,8 @@ async fn insert_external(app: &AppHandle, id: u64) -> Option<Result<Inserted, St
     .await
     .unwrap_or(false);
     let verifier = Arc::clone(app.state::<Arc<Mutex<FieldWatch>>>().inner());
-    let verified = tauri::async_runtime::spawn_blocking(move || field_watch_passed(&verifier, id))
+    let initial = Arc::clone(&verifier);
+    let verified = tauri::async_runtime::spawn_blocking(move || field_watch_passed(&initial, id))
         .await
         .unwrap_or(false);
     let session_state = Arc::clone(app.state::<SessionState>().inner());
@@ -142,6 +142,9 @@ async fn insert_external(app: &AppHandle, id: u64) -> Option<Result<Inserted, St
             _ => None,
         };
         let safe = verified && modifiers_ready && original.is_some_and(platform::still_focused);
+        if !safe && let Ok(watch) = verifier.lock() {
+            watch.cancel();
+        }
         let cancelled = session.coordinator.cancel_flag(id)?;
         let decision = session.coordinator.begin_insert(id, safe);
         (
@@ -162,11 +165,19 @@ async fn insert_external(app: &AppHandle, id: u64) -> Option<Result<Inserted, St
 
     let target = destination.clone();
     let typed = format!("{text} ");
+    let final_check = Arc::clone(&verifier);
     let submitted = tauri::async_runtime::spawn_blocking(move || {
-        platform::insert(&typed, method, &target, cancelled)
+        platform::insert(&typed, method, target, cancelled, move || {
+            field_watch_passed(&final_check, id)
+        })
     })
     .await
     .unwrap_or(false);
+    // Keep the original accessibility element alive through the final
+    // shortcut (and any typing fallback), then release it before going idle.
+    if let Ok(watch) = verifier.lock() {
+        watch.cancel();
+    }
     if let Ok(mut session) = session_state.lock() {
         session
             .coordinator

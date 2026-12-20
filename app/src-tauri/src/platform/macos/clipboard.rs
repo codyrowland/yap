@@ -12,7 +12,7 @@ use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::{NSArray, NSString};
 
 use super::input::key_event;
-use crate::platform::PasteResult;
+use crate::platform::{PasteGuard, PasteResult};
 
 const KEY_V: u16 = 0x09;
 const KEY_Z: u16 = 0x06;
@@ -42,12 +42,12 @@ fn save(board: &NSPasteboard) -> Option<Saved> {
         .map(|text| Saved::Text(text.to_string()))
 }
 
-fn put(board: &NSPasteboard, text: &str) -> bool {
-    board.clearContents();
+fn put(board: &NSPasteboard, text: &str) -> (isize, bool) {
+    let generation = board.clearContents();
     let written =
         board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
     board.setString_forType(&NSString::from_str(""), &NSString::from_str(TRANSIENT_TYPE));
-    written
+    (generation, written)
 }
 
 fn chord(code: u16) -> bool {
@@ -62,21 +62,24 @@ fn chord(code: u16) -> bool {
 
 /// Pastes `text` into the focused field and restores the previous clipboard
 /// text, unless the user copied something new in the meantime.
-pub fn paste(text: &str) -> PasteResult {
+pub fn paste(text: &str, guard: PasteGuard) -> PasteResult {
     autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
+        let before = board.changeCount();
         let Some(saved) = save(&board) else {
             return PasteResult::Unavailable(
                 "the pasteboard holds something other than text".to_owned(),
             );
         };
-        if !put(&board, text) {
+        if !guard.ready() || board.changeCount() != before {
             return PasteResult::Failed;
         }
-        let ours = board.changeCount();
+        let (ours, written) = put(&board, text);
 
-        let sent = chord(KEY_V);
-        std::thread::sleep(PASTE_SETTLE);
+        let sent = written && guard.send(|| board.changeCount() == ours, || chord(KEY_V));
+        if sent {
+            std::thread::sleep(PASTE_SETTLE);
+        }
         if board.changeCount() == ours {
             match &saved {
                 Saved::Empty => {

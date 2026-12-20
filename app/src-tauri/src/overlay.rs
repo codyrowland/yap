@@ -32,6 +32,7 @@ static PAGE_VISIBILITY: Mutex<String> = Mutex::new(String::new());
 pub enum Overlay {
     #[serde(rename_all = "camelCase")]
     Recording {
+        id: u64,
         toggle: bool,
         keys: String,
         minimal: bool,
@@ -310,6 +311,7 @@ pub fn track_recording(app: &AppHandle, id: u64) {
     show(
         app,
         Overlay::Recording {
+            id,
             toggle,
             keys: if toggle { toggle_key } else { hold_key },
             minimal: settings.minimal_overlay,
@@ -334,7 +336,7 @@ pub fn track_recording(app: &AppHandle, id: u64) {
             };
             let _ = app.emit_to(LABEL, "overlay-level", meter.0);
             if meter.1 {
-                talk_key_state::request_stop();
+                let _ = stop_if_current(&app, id);
                 return;
             }
         }
@@ -342,8 +344,22 @@ pub fn track_recording(app: &AppHandle, id: u64) {
 }
 
 #[tauri::command]
-pub fn overlay_stop() -> Result<(), String> {
-    if talk_key_state::request_stop() {
+pub fn overlay_cancel(id: u64) -> Result<(), String> {
+    talk_key_state::request_cancel(Some(id))
+}
+
+#[tauri::command]
+pub fn overlay_stop(app: AppHandle, id: u64) -> Result<(), String> {
+    stop_if_current(&app, id)
+}
+
+fn stop_if_current(app: &AppHandle, id: u64) -> Result<(), String> {
+    let state = app.state::<SessionState>();
+    let session = crate::state::lock(&state)?;
+    if session.coordinator.is_active(id)
+        && session.capture.is_some()
+        && talk_key_state::request_stop()
+    {
         Ok(())
     } else {
         Err("No recording to stop".to_owned())

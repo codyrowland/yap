@@ -92,10 +92,7 @@ impl TalkKeys {
         }
 
         if key == Key::Escape && down && self.active {
-            self.suppress_release = self.held;
-            self.held = false;
-            self.active = false;
-            self.toggle_active = false;
+            self.finish();
             return (true, Some(Event::Cancelled));
         }
 
@@ -223,6 +220,9 @@ impl TalkKeys {
     }
 
     pub fn finish(&mut self) {
+        // A UI cancellation may arrive while the user is still holding the
+        // shortcut. Ignore repeats and the eventual release, just like Esc.
+        self.suppress_release |= self.held;
         self.active = false;
         self.held = false;
         self.toggle_active = false;
@@ -285,6 +285,20 @@ mod tests {
         }
         assert_eq!(migrate_shortcut("Ctrl+VK-92"), None);
         assert_eq!(migrate_shortcut(""), None);
+    }
+
+    #[test]
+    fn cancelling_from_the_ui_discards_hold_and_toggle_without_a_release() {
+        for key in [F8, F9] {
+            let mut state = keys("F8", "F9");
+            assert_eq!(state.handle(key, true, false).1, Some(Event::Pressed));
+            state.finish();
+            assert!(!state.request_stop());
+            assert_eq!(state.handle(key, true, false), (true, None));
+            assert_eq!(state.handle(key, false, true), (true, None));
+            assert!(!state.active());
+            assert_eq!(state.handle(key, true, false).1, Some(Event::Pressed));
+        }
     }
 
     #[test]

@@ -168,14 +168,19 @@ fn check_field(
     captured: Option<&Focus>,
     now: Option<&Focus>,
 ) -> Result<(), String> {
+    if let Some(original) =
+        captured.filter(|field| field.pid.is_some() && field.pid == target.pid())
+        && !now.is_some_and(|current| {
+            current.pid == original.pid && current.element == original.element
+        })
+    {
+        return Err("focus moved to another field".to_owned());
+    }
     let Some(now) = now.filter(|now| now.pid.is_some() && now.pid == target.pid()) else {
         return Ok(());
     };
     if now.role == ROLE_PASSWORD_TEXT {
         return Err("focused field is a password field".to_owned());
-    }
-    if captured.is_some_and(|captured| captured.pid == now.pid && captured.element != now.element) {
-        return Err("focus moved to another field".to_owned());
     }
     if !now.editable && now.role != ROLE_TERMINAL {
         return Err(format!(
@@ -224,19 +229,25 @@ impl FieldWatch {
     }
 
     pub fn check(&self, id: u64) -> Result<(), String> {
-        let watched = self
-            .watched
-            .lock()
-            .map_err(|error| error.to_string())?
-            .take();
-        match watched {
-            Some((watched, Some(target), captured)) if watched == id => {
-                if focused_destination().as_ref() != Some(&target) {
+        let mut watched = self.watched.lock().map_err(|error| error.to_string())?;
+        match watched.as_mut() {
+            Some((watched, Some(target), captured)) if *watched == id => {
+                if focused_destination().as_ref() != Some(target) {
                     return Err("focus moved to another window".to_owned());
                 }
-                check_field(&target, captured.as_ref(), self.current().as_ref())
+                let current = self.current();
+                check_field(target, captured.as_ref(), current.as_ref())?;
+                // Accessibility information can arrive after the key press.
+                // Pin the first verified field across clipboard preparation.
+                if current
+                    .as_ref()
+                    .is_some_and(|field| field.pid.is_some() && field.pid == target.pid())
+                {
+                    *captured = current;
+                }
+                Ok(())
             }
-            Some((watched, None, _)) if watched == id => Err("no focused window".to_owned()),
+            Some((watched, None, _)) if *watched == id => Err("no focused window".to_owned()),
             _ => Err("a different recording was being watched".to_owned()),
         }
     }
@@ -262,6 +273,8 @@ mod tests {
         assert!(check_field(&target, None, None).is_ok());
         assert!(check_field(&target, None, Some(&focus(9, "/a", 23, false))).is_ok());
         assert!(check_field(&target, Some(&entry), Some(&entry)).is_ok());
+        assert!(check_field(&target, Some(&entry), None).is_err());
+        assert!(check_field(&target, Some(&entry), Some(&focus(9, "/a", 79, true))).is_err());
         assert!(check_field(&target, None, Some(&focus(7, "/a", ROLE_TERMINAL, false))).is_ok());
         assert!(
             check_field(
