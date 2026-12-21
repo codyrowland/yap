@@ -55,6 +55,12 @@ jobs:
           }
           "CMAKE_CUDA_FLAGS=--threads 0 --allow-unsupported-compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Build Whisper CUDA worker executable
+        run: |
+          $arch = '${{ inputs.cuda_architectures }}'
+          if (-not $arch) { $arch = '75-real;86-real;89' }
+          app/src-tauri/windows/package-gpu-runtime.ps1 -Backend cuda -BuildOnly -CudaArchitectures $arch -TargetDir "$env:RUNNER_TEMP\cu"
+
       - name: Log in to Azure
         uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
         with:
@@ -66,11 +72,8 @@ jobs:
         shell: pwsh
         run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Force -Scope CurrentUser -Repository PSGallery
 
-      - name: Build, sign, and package Whisper CUDA worker runtime
-        run: |
-          $arch = '${{ inputs.cuda_architectures }}'
-          if (-not $arch) { $arch = '75-real;86-real;89' }
-          app/src-tauri/windows/package-gpu-runtime.ps1 -Backend cuda -Signed -CudaArchitectures $arch -TargetDir "$env:RUNNER_TEMP\cu"
+      - name: Sign and package Whisper CUDA worker runtime
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend cuda -SkipBuild -Signed -TargetDir "$env:RUNNER_TEMP\cu"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -114,6 +117,9 @@ jobs:
           "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
+      - name: Build Whisper Vulkan worker executable
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend vulkan -BuildOnly -TargetDir "$env:RUNNER_TEMP\vk"
+
       - name: Log in to Azure
         uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
         with:
@@ -125,8 +131,8 @@ jobs:
         shell: pwsh
         run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Force -Scope CurrentUser -Repository PSGallery
 
-      - name: Build, sign, and package Whisper Vulkan worker runtime
-        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend vulkan -Signed -TargetDir "$env:RUNNER_TEMP\vk"
+      - name: Sign and package Whisper Vulkan worker runtime
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend vulkan -SkipBuild -Signed -TargetDir "$env:RUNNER_TEMP\vk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -321,6 +327,9 @@ jobs:
           $install = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-gpu-install'
           "SHERPA_GPU_LIB_DIR=$install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Build Sherpa CUDA worker executable
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend sherpa-cuda -BuildOnly -SherpaLibDir "$env:SHERPA_GPU_LIB_DIR" -OrtCudaDir "$env:ORT_CUDA13_DIR" -CudnnBinDir "$env:CUDNN_BIN_DIR"
+
       - name: Log in to Azure
         uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
         with:
@@ -332,8 +341,8 @@ jobs:
         shell: pwsh
         run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Force -Scope CurrentUser -Repository PSGallery
 
-      - name: Build, sign, and package Sherpa CUDA worker runtime
-        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend sherpa-cuda -Signed -SherpaLibDir "$env:SHERPA_GPU_LIB_DIR" -OrtCudaDir "$env:ORT_CUDA13_DIR" -CudnnBinDir "$env:CUDNN_BIN_DIR"
+      - name: Sign and package Sherpa CUDA worker runtime
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend sherpa-cuda -SkipBuild -Signed -SherpaLibDir "$env:SHERPA_GPU_LIB_DIR" -OrtCudaDir "$env:ORT_CUDA13_DIR" -CudnnBinDir "$env:CUDNN_BIN_DIR"
 
       - uses: actions/upload-artifact@v4
         with:

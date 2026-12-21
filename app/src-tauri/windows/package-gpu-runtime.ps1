@@ -11,6 +11,7 @@ param(
     [string]$Backend = 'cuda',
     [switch]$Signed,
     [switch]$SkipBuild,
+    [switch]$BuildOnly,
     [string]$WorkerPath = '',
     [string]$CudaArchitectures = '75-real;86-real;89',
     [string]$SherpaLibDir = '',
@@ -172,6 +173,11 @@ if (-not $SkipBuild) {
     } finally {
         Pop-Location
     }
+}
+
+if ($BuildOnly) {
+    Write-Host "Built worker executable at: $(Join-Path $buildTargetDir 'release\yap-gpu-worker.exe')"
+    return
 }
 
 if (-not $WorkerPath) {
