@@ -12,7 +12,7 @@ param(
     [switch]$Signed,
     [switch]$SkipBuild,
     [string]$WorkerPath = '',
-    [string]$CudaArchitectures = '75;80;86;89;120',
+    [string]$CudaArchitectures = '75-real;86-real;89',
     [string]$SherpaLibDir = '',
     [string]$OrtCudaDir = '',
     [string]$CudnnBinDir = '',

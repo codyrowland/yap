@@ -19,6 +19,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+          key: build-win-x64
+
+      - name: Cache sherpa-onnx C API install
+        id: sherpa-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\sherpa-onnx-install
+          key: sherpa-onnx-cpu-win-x64-bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+
       - name: Install Tauri CLI
         run: |
           $zip = "$env:RUNNER_TEMP\cargo-tauri.zip"
@@ -31,6 +43,7 @@ jobs:
       - name: Build sherpa-onnx C API (Cohere 2.0 Nano support)
         # Temporary until sherpa-onnx-sys >= 2.0.5 ships prebuilts containing
         # Cohere Transcribe 2.0 Nano support (merged after v2.0.4).
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
         env:
           SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
         run: |
@@ -53,7 +66,9 @@ jobs:
             -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF `
             -DSHERPA_ONNX_ENABLE_PYTHON=OFF
           cmake --build $build --config Release --target install --parallel
-          "SHERPA_ONNX_LIB_DIR=$install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Export sherpa-onnx lib dir
+        run: "SHERPA_ONNX_LIB_DIR=$env:RUNNER_TEMP\sherpa-onnx-install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build application
         working-directory: app/src-tauri
@@ -170,6 +185,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+          key: build-macos-${{ matrix.arch }}
+
+      - name: Cache sherpa-onnx C API install
+        id: sherpa-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sherpa-onnx-install
+          key: sherpa-onnx-cpu-macos-${{ matrix.arch }}-bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+
       - name: Check signing credentials
         shell: bash
         run: |
@@ -199,6 +226,7 @@ jobs:
       - name: Build sherpa-onnx C API (Cohere 2.0 Nano support)
         # Temporary until sherpa-onnx-sys >= 2.0.5 ships prebuilts containing
         # Cohere Transcribe 2.0 Nano support (merged after v2.0.4).
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
         env:
           SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
         run: |
@@ -221,7 +249,9 @@ jobs:
             -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
             -DSHERPA_ONNX_ENABLE_PYTHON=OFF
           cmake --build "$build" --target install -j"$(sysctl -n hw.ncpu)"
-          echo "SHERPA_ONNX_LIB_DIR=$install/lib" >> "$GITHUB_ENV"
+
+      - name: Export sherpa-onnx lib dir
+        run: echo "SHERPA_ONNX_LIB_DIR=$RUNNER_TEMP/sherpa-onnx-install/lib" >> "$GITHUB_ENV"
 
       - name: Build, sign, and notarize
         working-directory: app/src-tauri
@@ -270,6 +300,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+          key: build-linux-x64
+
+      - name: Cache sherpa-onnx C API install
+        id: sherpa-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sherpa-onnx-install
+          key: sherpa-onnx-cpu-linux-x64-bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -287,6 +329,7 @@ jobs:
       - name: Build sherpa-onnx C API (Cohere 2.0 Nano support)
         # Temporary until sherpa-onnx-sys >= 2.0.5 ships prebuilts containing
         # Cohere Transcribe 2.0 Nano support (merged after v2.0.4).
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
         env:
           SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
         run: |
@@ -309,7 +352,9 @@ jobs:
             -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
             -DSHERPA_ONNX_ENABLE_PYTHON=OFF
           cmake --build "$build" --target install -j"$(nproc)"
-          echo "SHERPA_ONNX_LIB_DIR=$install/lib" >> "$GITHUB_ENV"
+
+      - name: Export sherpa-onnx lib dir
+        run: echo "SHERPA_ONNX_LIB_DIR=$RUNNER_TEMP/sherpa-onnx-install/lib" >> "$GITHUB_ENV"
 
       - name: Build and sign AppImage
         working-directory: app/src-tauri

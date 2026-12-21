@@ -11,7 +11,7 @@ set -euo pipefail
 BACKEND="cuda"
 SKIP_BUILD=0
 WORKER_PATH=""
-CUDA_ARCHITECTURES="75;80;86;89;120"
+CUDA_ARCHITECTURES="75-real;86-real;89"
 SHERPA_LIB_DIR="${SHERPA_ONNX_LIB_DIR:-}"
 ORT_CUDA_DIR=""
 CUDNN_LIB_DIR="${CUDNN_PATH:-}"
@@ -177,7 +177,7 @@ if [[ ! -f "$WORKER_PATH" ]]; then
 fi
 
 # Verify shared-library isolation.
-LDD_OUT="$(LD_LIBRARY_PATH="${SHERPA_LIB_DIR:+$SHERPA_LIB_DIR:}${ORT_CUDA_DIR:+$ORT_CUDA_DIR:}${LD_LIBRARY_PATH:-}" ldd "$WORKER_PATH")"
+LDD_OUT="$(LD_LIBRARY_PATH="${SHERPA_LIB_DIR:+$SHERPA_LIB_DIR:}${ORT_CUDA_DIR:+$ORT_CUDA_DIR:}${VULKAN_SDK:+$VULKAN_SDK/lib:}${LD_LIBRARY_PATH:-}" ldd "$WORKER_PATH")"
 if [[ "$BACKEND" == "sherpa-cuda" ]]; then
   if ! echo "$LDD_OUT" | grep -q 'libsherpa-onnx-c-api\.so'; then
     echo "Expected sherpa-cuda yap-gpu-worker to link libsherpa-onnx-c-api.so" >&2

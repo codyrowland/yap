@@ -6,7 +6,7 @@ on:
       cuda_architectures:
         description: "CMake CUDA architectures (semicolon-separated)"
         required: false
-        default: "75;80;86;89;120"
+        default: "75-real;86-real;89"
       targets:
         description: "Comma-separated job names to run, or 'all'"
         required: false
@@ -29,6 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/yap-gpu-worker
+          key: whisper-cuda-win
+
       - name: Install CUDA Toolkit (nvcc + cuBLAS)
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
@@ -45,7 +50,7 @@ jobs:
               Copy-Item -Path "$ext\*" -Destination $_.FullName -Force
             }
           }
-          "CMAKE_CUDA_FLAGS=--allow-unsupported-compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CMAKE_CUDA_FLAGS=--threads 0 --allow-unsupported-compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Log in to Azure
         uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
@@ -61,7 +66,7 @@ jobs:
       - name: Build, sign, and package Whisper CUDA worker runtime
         run: |
           $arch = '${{ inputs.cuda_architectures }}'
-          if (-not $arch) { $arch = '75;80;86;89;120' }
+          if (-not $arch) { $arch = '75-real;86-real;89' }
           app/src-tauri/windows/package-gpu-runtime.ps1 -Backend cuda -Signed -CudaArchitectures $arch -TargetDir "$env:RUNNER_TEMP\cu"
 
       - uses: actions/upload-artifact@v4
@@ -87,12 +92,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/yap-gpu-worker
+          key: whisper-vulkan-win
+
       - name: Install Vulkan SDK
         shell: pwsh
         run: |
           $sdk = Join-Path $env:RUNNER_TEMP 'VulkanSDK'
           $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
-          Invoke-WebRequest 'https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkan_sdk.exe?Human=true' -OutFile $exe
+          Invoke-WebRequest 'https://sdk.lunarg.com/sdk/download/1.4.309.0/windows/vulkan_sdk.exe?Human=true' -OutFile $exe
           & $exe --root $sdk --accept-licenses --default-answer --confirm-command install
           if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installer failed with exit code $LASTEXITCODE" }
           foreach ($req in "$sdk\Include\vulkan\vulkan.h", "$sdk\Lib\vulkan-1.lib", "$sdk\Bin\glslc.exe") {
@@ -132,6 +142,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/yap-gpu-worker
+          key: whisper-cuda-linux
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -146,9 +161,11 @@ jobs:
           non-cuda-sub-packages: '["libcublas", "libcublas-dev"]'
 
       - name: Build and package Linux Whisper CUDA worker runtime
+        env:
+          CMAKE_CUDA_FLAGS: "--threads 0"
         run: |
           arch="${{ inputs.cuda_architectures }}"
-          if [[ -z "$arch" ]]; then arch="75;80;86;89;120"; fi
+          if [[ -z "$arch" ]]; then arch="75-real;86-real;89"; fi
           bash app/src-tauri/linux/package-gpu-runtime.sh --backend cuda --cuda-architectures "$arch"
 
       - uses: actions/upload-artifact@v4
@@ -168,16 +185,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/yap-gpu-worker
+          key: whisper-vulkan-linux
+
       - name: Install build dependencies and Vulkan SDK
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake clang libclang-dev jq zip libvulkan-dev xz-utils
+          sudo apt-get install -y build-essential cmake clang libclang-dev jq zip libvulkan1 xz-utils
           sdk="$RUNNER_TEMP/VulkanSDK"
           mkdir -p "$sdk"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/vulkan_sdk.tar.xz" "https://sdk.lunarg.com/sdk/download/1.4.370.0/linux/vulkan_sdk.tar.xz?Human=true"
-          tar -C "$sdk" --strip-components=2 -xf "$RUNNER_TEMP/vulkan_sdk.tar.xz" 1.4.370.0/x86_64
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/vulkan_sdk.tar.xz" "https://sdk.lunarg.com/sdk/download/1.4.309.0/linux/vulkan_sdk.tar.xz?Human=true"
+          tar -C "$sdk" --strip-components=2 -xf "$RUNNER_TEMP/vulkan_sdk.tar.xz" 1.4.309.0/x86_64
           test -x "$sdk/bin/glslc"
           echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$sdk" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$sdk/lib${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "$sdk/bin" >> "$GITHUB_PATH"
 
       - name: Build and package Linux Whisper Vulkan worker runtime
@@ -209,6 +233,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/yap-gpu-worker
+          key: sherpa-cuda-win
+
+      - name: Cache sherpa-onnx CUDA install
+        id: sherpa-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\sherpa-onnx-gpu-install
+          key: sherpa-onnx-gpu-win-x64-${{ env.SHERPA_ONNX_COMMIT }}
+
       - name: Install CUDA Toolkit (nvcc + cuBLAS)
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
@@ -225,7 +261,7 @@ jobs:
               Copy-Item -Path "$ext\*" -Destination $_.FullName -Force
             }
           }
-          "CMAKE_CUDA_FLAGS=--allow-unsupported-compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CMAKE_CUDA_FLAGS=--threads 0 --allow-unsupported-compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Fetch cuDNN 9 and ONNX Runtime CUDA 13 redistributables
         shell: pwsh
@@ -247,6 +283,7 @@ jobs:
           "ORT_CUDA13_DIR=$ortLib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build sherpa-onnx C API with CUDA EP
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $src = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-src'
@@ -271,6 +308,11 @@ jobs:
           cmake --build $build --config Release --target install --parallel
           # Colocate CUDA 13 onnxruntime.lib alongside sherpa-onnx-c-api.lib for Cargo linking.
           Copy-Item -LiteralPath "$env:ORT_CUDA13_DIR\onnxruntime.lib" -Destination "$install\lib\onnxruntime.lib" -Force
+
+      - name: Export sherpa-onnx CUDA lib dir
+        shell: pwsh
+        run: |
+          $install = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-gpu-install'
           "SHERPA_GPU_LIB_DIR=$install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Log in to Azure
@@ -306,6 +348,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/yap-gpu-worker
+          key: sherpa-cuda-linux
+
+      - name: Cache sherpa-onnx CUDA install
+        id: sherpa-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sherpa-onnx-gpu-install
+          key: sherpa-onnx-gpu-linux-x64-${{ env.SHERPA_ONNX_COMMIT }}
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -338,6 +392,7 @@ jobs:
           echo "ORT_CUDA13_DIR=$ort_lib" >> "$GITHUB_ENV"
 
       - name: Build sherpa-onnx C API with CUDA EP
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
         run: |
           src="$RUNNER_TEMP/sherpa-onnx-src"
           build="$RUNNER_TEMP/sherpa-onnx-gpu-build"
@@ -359,7 +414,9 @@ jobs:
             -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
             -DSHERPA_ONNX_ENABLE_PYTHON=OFF
           cmake --build "$build" --target install -j"$(nproc)"
-          echo "SHERPA_GPU_LIB_DIR=$install/lib" >> "$GITHUB_ENV"
+
+      - name: Export sherpa-onnx CUDA lib dir
+        run: echo "SHERPA_GPU_LIB_DIR=$RUNNER_TEMP/sherpa-onnx-gpu-install/lib" >> "$GITHUB_ENV"
 
       - name: Build and package Linux Sherpa CUDA worker runtime
         run: bash app/src-tauri/linux/package-gpu-runtime.sh --backend sherpa-cuda --sherpa-lib-dir "$SHERPA_GPU_LIB_DIR" --ort-cuda-dir "$ORT_CUDA13_DIR" --cudnn-lib-dir "$CUDNN_LIB_DIR"
