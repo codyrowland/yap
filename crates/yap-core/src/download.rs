@@ -125,10 +125,7 @@ pub fn staging_dir(destination: &Path) -> PathBuf {
 
 /// Fills a staging folder with `fill`, marks it complete and moves it to
 /// `destination`. On failure nothing is left behind.
-pub(crate) fn into_folder(
-    destination: &Path,
-    fill: impl FnOnce(&Path) -> Result<()>,
-) -> Result<()> {
+pub fn into_folder(destination: &Path, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let staging = staging_dir(destination);
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| SpeechError::Io(error.to_string()))?;
