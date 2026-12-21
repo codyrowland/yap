@@ -68,7 +68,8 @@ jobs:
           cmake --build $build --config Release --target install --parallel
 
       - name: Export sherpa-onnx lib dir
-        run: "SHERPA_ONNX_LIB_DIR=$env:RUNNER_TEMP\sherpa-onnx-install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        run: |
+          "SHERPA_ONNX_LIB_DIR=$env:RUNNER_TEMP\sherpa-onnx-install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build application
         working-directory: app/src-tauri
