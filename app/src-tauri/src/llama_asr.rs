@@ -1,5 +1,5 @@
 //! On-device multimodal GGUF speech recognition via `llama-server` (e.g.
-//! Cohere Transcribe 2.0 2B).
+//! Cohere Transcribe 2.0 2B and Qwen3-ASR 1.7B).
 //!
 //! Runs `llama-server` as an isolated loopback helper process (`127.0.0.1`
 //! with a random per-process bearer key) managed by Yap's `HelperProcess`
@@ -843,8 +843,11 @@ llm_load_tensors: offloaded 9/9 layers to GPU
     }
 
     #[test]
-    #[ignore = "downloads cohere-transcribe-2.0 GGUF + llama-server and benchmarks CPU vs Vulkan GPU"]
-    fn live_benchmark_cohere_2_0_gguf() {
+    #[ignore = "downloads a GGUF catalog model + llama-server and benchmarks CPU vs Vulkan GPU"]
+    fn live_benchmark_llama_asr_gguf() {
+        let model_id = std::env::var("YAP_LLAMA_MODEL_ID")
+            .unwrap_or_else(|_| "cohere-transcribe-2.0".to_owned());
+        let language = std::env::var("YAP_LLAMA_LANG").ok();
         let root = PathBuf::from(std::env::var("YAP_LLAMA_EVAL_DIR").unwrap());
         let pcm_bytes = fs::read(std::env::var("YAP_TEST_PCM").unwrap()).unwrap();
         let samples: Vec<f32> = pcm_bytes
@@ -854,19 +857,19 @@ llm_load_tensors: offloaded 9/9 layers to GPU
         let models_dir = root.join("models");
         let cancelled = AtomicBool::new(false);
 
-        let model = yap_core::models::model("cohere-transcribe-2.0").unwrap();
+        let model = yap_core::models::model(&model_id).expect("unknown model id");
         let t_dl = Instant::now();
         let mut last_pct = 0_u64;
         let model_path = yap_core::models::download(model, &models_dir, &cancelled, |done| {
             let pct = done.saturating_mul(100) / model.bytes.max(1);
             if pct >= last_pct + 25 {
                 last_pct = pct;
-                eprintln!("[cohere-2.0] model download {pct}%");
+                eprintln!("[{model_id}] model download {pct}%");
             }
         })
-        .expect("cohere-2.0 download failed");
+        .expect("GGUF model download failed");
         eprintln!(
-            "[cohere-2.0] model ready in {:.1}s",
+            "[{model_id}] model ready in {:.1}s",
             t_dl.elapsed().as_secs_f64()
         );
 
@@ -888,7 +891,7 @@ llm_load_tensors: offloaded 9/9 layers to GPU
             let mut provider = LlamaAsrProvider::load(
                 model.id.to_owned(),
                 &model_path,
-                Some("en"),
+                language.as_deref(),
                 accel,
                 &root,
                 &spawner,
@@ -920,7 +923,7 @@ llm_load_tensors: offloaded 9/9 layers to GPU
             warm.sort_by(f64::total_cmp);
             let median = warm[warm.len() / 2];
             eprintln!(
-                "[cohere-2.0 {label}] backend={} device={:?} verified={} load={load_ms}ms first={first_ms}ms warm_median={median:.1}ms text={:?}",
+                "[{model_id} {label}] backend={} device={:?} verified={} load={load_ms}ms first={first_ms}ms warm_median={median:.1}ms text={:?}",
                 exec.backend, exec.device, exec.verified, first.text
             );
             drop(provider);

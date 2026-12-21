@@ -47,11 +47,10 @@ Grab a model in Settings and Yap runs it locally. No internet needed after the d
 
 | Model | Download | Good for |
 | --- | --- | --- |
-| Cohere Transcribe 2.0 Nano | 516 MB | The recommended default. Fast and accurate on CPU, 14 languages, detects language automatically. (643 MB full-precision GPU variant also available.) |
+| Cohere Transcribe 2.0 Nano | 516 MB | The recommended default. Fast and accurate on CPU, 14 languages, detects language automatically. |
 | Cohere Transcribe 2.0 (2B) | 2.3 GB | Highest accuracy across 14 languages with auto language detection; runs on CPU or GPU (Vulkan/Metal) via a lightweight `llama-server` runtime. |
-| Cohere Transcribe 14-lang (2B) | 1.7 GB | Previous-generation 2B model across 14 languages. |
 | Fluid Speech Pro / Pro (Clean) | 801 MB | Dictation-tuned across 25 European languages; Clean mode removes filler words and repeats. Very fast with NVIDIA GPU acceleration. |
-| Qwen3-ASR 1.7B (Q8) | 2.3 GB | 30 languages and 22 Chinese dialects, auto-detects language, high accuracy (CPU or NVIDIA GPU). |
+| Qwen3-ASR 1.7B (Q8) | 2.5 GB | 30 languages and 22 Chinese dialects, auto-detects language; runs on CPU or GPU (Vulkan/Metal) via a lightweight `llama-server` runtime. |
 | Parakeet TDT 0.6B v3 | 488 MB | Fast on CPU, 25 European languages, figures out the language on its own. |
 | Parakeet TDT 0.6B v2 | 482 MB | English only, really quick. |
 | Whisper tiny / base / small | 78 MB to 488 MB | 99 languages. Smaller is faster, bigger is more accurate. |
@@ -59,7 +58,7 @@ Grab a model in Settings and Yap runs it locally. No internet needed after the d
 | Moonshine tiny / base | 30 MB / 111 MB | English. Light enough for older or low-power laptops. |
 | Nemotron Streaming (EN, or 3.5 multilingual) | about 470 MB | Shows your words in the overlay while you're still talking. |
 
-**Optional GPU acceleration:** Off by default (CPU-only installs stay lightweight and need no GPU drivers). In **Settings → On-device**, you can switch **Hardware acceleration** to **Automatic** or **GPU preferred**. On Windows with an NVIDIA RTX/CUDA 13-compatible GPU, Yap isolates GPU inference in an optional worker process for Whisper, Fluid Speech Pro, Cohere 2.0 Nano (GPU), and Qwen3-ASR; **Cohere Transcribe 2.0 (2B)** uses a lightweight Vulkan `llama-server` runtime (verified on Windows RTX 3080). Yap falls back to local CPU if the GPU is unavailable, and removing GPU runtimes leaves downloaded CPU models intact.
+**Optional GPU acceleration:** Off by default (CPU-only installs stay lightweight and need no GPU drivers). In **Settings → On-device**, you can switch **Hardware acceleration** to **Automatic** or **GPU preferred**. On Windows with an NVIDIA RTX/CUDA 13-compatible GPU, Yap isolates GPU inference in an optional worker process for Whisper and Fluid Speech Pro; **Cohere Transcribe 2.0 (2B)** and **Qwen3-ASR 1.7B** use a lightweight Vulkan/Metal `llama-server` runtime (verified on Windows RTX 3080). Yap falls back to local CPU if the GPU is unavailable, and removing GPU runtimes leaves downloaded CPU models intact.
 
 ### Cloud API
 

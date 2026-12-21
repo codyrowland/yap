@@ -44,6 +44,7 @@ impl Family {
     pub fn available(self) -> bool {
         match self {
             Self::Whisper => cfg!(feature = "local-whisper"),
+            Self::Qwen3Asr => cfg!(feature = "remote"),
             _ => cfg!(feature = "local-sherpa"),
         }
     }
@@ -248,26 +249,14 @@ const FLUID_SPEECH_PRO_CLEAN_VARIANT: &[VariantFile] = &[
         "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
     ),
 ];
-const COHERE_V1_FILES: &[&str] = &[
-    "encoder.int8.onnx",
-    "encoder.int8.onnx.data",
-    "decoder.int8.onnx",
+const COHERE_V2_FILES: &[&str] = &[
+    "cohere-encoder.int8.onnx",
+    "cohere-decoder.int8.onnx",
     "tokens.txt",
-];
-const COHERE_V1_VARIANT: &[VariantFile] = &[
-    VariantFile::named("encoder.int8.onnx"),
-    VariantFile::external_weights("encoder.int8.onnx.data", None, None),
-    VariantFile::named("decoder.int8.onnx"),
-    VariantFile::named("tokens.txt"),
 ];
 const COHERE_V2_VARIANT: &[VariantFile] = &[
     VariantFile::named("cohere-encoder.int8.onnx"),
     VariantFile::named("cohere-decoder.int8.onnx"),
-    VariantFile::named("tokens.txt"),
-];
-const COHERE_V2_FP_VARIANT: &[VariantFile] = &[
-    VariantFile::named("cohere-encoder.onnx"),
-    VariantFile::named("cohere-decoder.onnx"),
     VariantFile::named("tokens.txt"),
 ];
 const COHERE_V2_GGUF_VARIANT: &[VariantFile] = &[
@@ -282,50 +271,20 @@ const COHERE_V2_GGUF_VARIANT: &[VariantFile] = &[
         Some("0e454afa0be67a1bd0b9bd9ee04ddd3edaec613a0ba709d0ef9b067000b94a7a"),
     ),
 ];
-const QWEN3_ASR_FILES: &[&str] = &[
-    "conv_frontend.onnx",
-    "encoder.int8.onnx",
-    "decoder.int8.onnx",
-    "decoder.q8a4g4.onnx.data",
-    "tokenizer/merges.txt",
-    "tokenizer/tokenizer_config.json",
-    "tokenizer/vocab.json",
+const QWEN3_ASR_GGUF_FILES: &[&str] = &[
+    "Qwen3-ASR-1.7B-Q8_0.gguf",
+    "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
 ];
-const QWEN3_ASR_1_7B_VARIANT: &[VariantFile] = &[
+const QWEN3_ASR_1_7B_GGUF_VARIANT: &[VariantFile] = &[
     VariantFile::pinned(
-        "conv_frontend.onnx",
-        48_080_441,
-        "fa894a4ba53da6a4238f2a6ca0b09362e505d39cecbd646051b033e2e8d7e2fb",
-    ),
-    VariantFile::pinned(
-        "encoder.int8.onnx",
-        314_222_162,
-        "436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469",
-    ),
-    VariantFile::pinned(
-        "decoder.int8.onnx",
-        894_226,
-        "3fe2fa1e02234e073802f1518dcdee52f7de71da5760aec1bedba0871b5ab385",
+        "Qwen3-ASR-1.7B-Q8_0.gguf",
+        2_165_035_232,
+        "cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d",
     ),
     VariantFile::external_weights(
-        "decoder.q8a4g4.onnx.data",
-        Some(1_939_988_480),
-        Some("67cc4a922100d65b77e87f0a41bf28b579cd2aa1a633625eeaa7b15c8c66ef6f"),
-    ),
-    VariantFile::pinned(
-        "tokenizer/merges.txt",
-        1_671_853,
-        "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
-    ),
-    VariantFile::pinned(
-        "tokenizer/tokenizer_config.json",
-        12_487,
-        "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
-    ),
-    VariantFile::pinned(
-        "tokenizer/vocab.json",
-        2_776_833,
-        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+        Some(355_709_376),
+        Some("24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883"),
     ),
 ];
 const MOONSHINE_FILES: &[&str] = &[
@@ -345,8 +304,8 @@ pub fn required_files(family: Family) -> &'static [&'static str] {
         Family::Whisper => &[],
         Family::Parakeet | Family::Nemotron => TRANSDUCER_FILES,
         Family::FluidVoice => FLUID_SPEECH_PRO_FILES,
-        Family::Cohere => COHERE_V1_FILES,
-        Family::Qwen3Asr => QWEN3_ASR_FILES,
+        Family::Cohere => COHERE_V2_FILES,
+        Family::Qwen3Asr => QWEN3_ASR_GGUF_FILES,
         Family::Moonshine => MOONSHINE_FILES,
     }
 }
@@ -367,7 +326,7 @@ pub fn has_external_weights(model: &Model) -> bool {
 /// Default recommended on-device model for new installs (CPU-first, fast, high accuracy).
 pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
 
-pub const MODELS: [Model; 19] = [
+pub const MODELS: [Model; 17] = [
     Model {
         id: "tiny",
         family: Family::Whisper,
@@ -505,18 +464,6 @@ pub const MODELS: [Model; 19] = [
         files: COHERE_V2_VARIANT,
     },
     Model {
-        id: "cohere-transcribe-2.0-nano-fp",
-        family: Family::Cohere,
-        precision: Precision::Fp32,
-        source: DownloadSource::SherpaArchive,
-        label: "2.0 Nano (GPU)",
-        note: "14 languages · auto-detects language · full precision · GPU-accelerated",
-        filename: "sherpa-onnx-cohere-transcribe-2.0-nano.tar.bz2",
-        bytes: 643_198_551,
-        sha256: "ec4960bec0400d68f454dfc506b01e6e4f6dc9722822c6789b5c769c8cf6c8bf",
-        files: COHERE_V2_FP_VARIANT,
-    },
-    Model {
         id: "cohere-transcribe-2.0",
         family: Family::Cohere,
         precision: Precision::Gguf,
@@ -531,30 +478,18 @@ pub const MODELS: [Model; 19] = [
         files: COHERE_V2_GGUF_VARIANT,
     },
     Model {
-        id: "cohere-transcribe-14-lang",
-        family: Family::Cohere,
-        precision: Precision::Int8,
-        source: DownloadSource::SherpaArchive,
-        label: "14-lang (2B)",
-        note: "14 languages · uses spoken-language setting · high accuracy",
-        filename: "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01.tar.bz2",
-        bytes: 1_699_791_751,
-        sha256: "bd582588d50685a795dcd2807ab77e11361b8312d96c53884682def45ab4206d",
-        files: COHERE_V1_VARIANT,
-    },
-    Model {
         id: "qwen3-asr-1.7b",
         family: Family::Qwen3Asr,
-        precision: Precision::Int8,
+        precision: Precision::Gguf,
         source: DownloadSource::MultiFile {
-            base_url: "https://huggingface.co/mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10/resolve/f3a7b44c355ddfa4c2ecdd571e16a2bd7c127b24",
+            base_url: "https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/3b2c29585c2180452ccb14d3b6b58127f352400d",
         },
         label: "1.7B (Q8)",
-        note: "30 languages & 22 dialects · auto-detects language · GPU-accelerated",
+        note: "30 languages & 22 dialects · auto-detects language · CPU or GPU (Vulkan/Metal)",
         filename: "",
-        bytes: 2_307_646_482,
+        bytes: 2_520_744_608,
         sha256: "",
-        files: QWEN3_ASR_1_7B_VARIANT,
+        files: QWEN3_ASR_1_7B_GGUF_VARIANT,
     },
     Model {
         id: "moonshine-tiny-en",
@@ -639,15 +574,18 @@ pub fn uses_llama_server(model: &Model) -> bool {
 
 /// True when a Sherpa model's ONNX graph benefits from and accelerates on
 /// ONNX Runtime CUDA (e.g. Fluid Speech Pro's `MatMulNBits` + FP Conv/LSTM,
-/// or floating-point Cohere/Parakeet variants). Dynamic INT8 models that rely
-/// on CPU-only unsigned ops stay on CPU.
+/// or floating-point Parakeet/Cohere variants). GGUF models use `llama-server`
+/// instead, and dynamic INT8 models that rely on CPU-only unsigned ops stay on CPU.
 pub fn supports_sherpa_cuda(model: &Model) -> bool {
+    if uses_llama_server(model) {
+        return false;
+    }
     match model.family {
-        Family::FluidVoice | Family::Qwen3Asr => true,
+        Family::FluidVoice => true,
         Family::Parakeet | Family::Cohere => {
             matches!(model.precision, Precision::Fp16 | Precision::Fp32)
         }
-        Family::Whisper | Family::Moonshine | Family::Nemotron => false,
+        Family::Whisper | Family::Qwen3Asr | Family::Moonshine | Family::Nemotron => false,
     }
 }
 
@@ -900,6 +838,14 @@ mod tests {
             !supports_sherpa_cuda(default_model),
             "default model must run on CPU without requiring GPU runtimes"
         );
+        assert!(model("cohere-transcribe-14-lang").is_none());
+        assert!(model("cohere-transcribe-2.0-nano-fp").is_none());
+        let cohere2 = model("cohere-transcribe-2.0").unwrap();
+        assert!(uses_llama_server(cohere2));
+        assert!(!supports_sherpa_cuda(cohere2));
+        let qwen3 = model("qwen3-asr-1.7b").unwrap();
+        assert!(uses_llama_server(qwen3));
+        assert!(!supports_sherpa_cuda(qwen3));
     }
 
     #[test]

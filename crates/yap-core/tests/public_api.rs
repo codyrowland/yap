@@ -25,11 +25,11 @@ fn local_paths_select_the_correct_provider_without_loading_weights() {
         } else {
             match model.family {
                 models::Family::Whisper => LocalEngine::Whisper,
+                models::Family::Qwen3Asr => LocalEngine::LlamaServer,
                 models::Family::Nemotron => LocalEngine::SherpaStreaming,
                 models::Family::Parakeet
                 | models::Family::FluidVoice
                 | models::Family::Cohere
-                | models::Family::Qwen3Asr
                 | models::Family::Moonshine => LocalEngine::SherpaOffline,
             }
         };

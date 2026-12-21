@@ -330,7 +330,7 @@ if (-not $DownloadUrl) {
 
 if ($Backend -eq 'sherpa-cuda') {
     $manifestBackend = 'cuda'
-    $label = 'ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere / Qwen3-ASR)'
+    $label = 'ONNX NVIDIA CUDA runtime (Fluid Speech)'
     $supportedDevices = @('NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)')
     $minDriver = if ([int]$cudaMajor -ge 13) { '580.00' } else { '525.60' }
     $signing = [ordered]@{
