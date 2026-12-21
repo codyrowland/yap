@@ -1,9 +1,9 @@
 name: Build
 
+# Started by hand only. A release is made from the files of a finished, checked
+# run, so its tag must not start another build.
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 jobs:
   windows:
