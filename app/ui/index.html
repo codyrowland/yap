@@ -691,7 +691,7 @@
         renderAcceleration();
       };
       const title = el('span', 'title');
-      title.append(el('strong', null, model.label), el('span', null, model.available ? model.note : 'Not included in this build'));
+      title.append(el('strong', null, model.label), el('span', null, model.available ? model.note : model.unavailableReason));
       const actions = el('div', 'actions');
       const download = downloads.active;
       if (download && download.id === model.id) {

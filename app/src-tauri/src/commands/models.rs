@@ -19,8 +19,29 @@ pub(super) struct LocalModel {
     bytes: u64,
     /// Set once downloaded; this is what `localModelPath` stores.
     path: Option<String>,
-    /// False when this build was compiled without the family's runtime.
+    /// False when the model cannot run in this build or on this computer.
     available: bool,
+    /// Why the model is unavailable, shown in place of its note.
+    unavailable_reason: Option<&'static str>,
+}
+
+/// Why `model` cannot run on a computer with this OS and arch, if it can't.
+fn unavailable_reason(model: &models::Model, os: &str, arch: &str) -> Option<&'static str> {
+    if !model.family.available() {
+        Some("Not included in this build")
+    } else if models::uses_llama_server(model) && !yap_app::llama_asr::supported_on(os, arch) {
+        Some(if os == "macos" {
+            "Needs a Mac with Apple Silicon (M1 or later)"
+        } else {
+            "Not available on this computer"
+        })
+    } else {
+        None
+    }
+}
+
+fn unavailable_here(model: &models::Model) -> Option<&'static str> {
+    unavailable_reason(model, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub(super) fn local_models(app: &AppHandle) -> Result<Vec<LocalModel>, String> {
@@ -38,7 +59,8 @@ pub(super) fn local_models(app: &AppHandle) -> Result<Vec<LocalModel>, String> {
                     .to_string_lossy()
                     .into_owned()
             }),
-            available: model.family.available(),
+            available: unavailable_here(model).is_none(),
+            unavailable_reason: unavailable_here(model),
         })
         .collect())
 }
@@ -72,8 +94,8 @@ pub fn download_model(
     downloads: State<'_, ModelDownloadState>,
 ) -> Result<(), String> {
     let model = models::model(&id).ok_or("Unknown model")?;
-    if !model.family.available() {
-        return Err("This model's engine is not included in this build".to_owned());
+    if let Some(reason) = unavailable_here(model) {
+        return Err(format!("{}: {reason}", models::display_name(model)));
     }
 
     let directory = config::models_path(&app)?;
@@ -236,4 +258,29 @@ pub fn open_models_folder(app: AppHandle) -> Result<(), String> {
         .spawn()
         .map(drop)
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intel_macs_are_refused_only_the_llama_server_models() {
+        let refused = |os, arch| -> Vec<&str> {
+            models::MODELS
+                .iter()
+                .filter(|model| {
+                    model.family.available() && unavailable_reason(model, os, arch).is_some()
+                })
+                .map(|model| model.id)
+                .collect()
+        };
+        assert_eq!(
+            refused("macos", "x86_64"),
+            ["cohere-transcribe-2.0", "qwen3-asr-1.7b"]
+        );
+        assert!(refused("macos", "aarch64").is_empty());
+        assert!(refused("windows", "x86_64").is_empty());
+        assert!(refused("linux", "x86_64").is_empty());
+    }
 }

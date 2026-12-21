@@ -112,6 +112,14 @@ pub fn runtime_spec_for_target(os: &str, arch: &str, kind: RuntimeKind) -> Optio
     }
 }
 
+/// Whether llama.cpp publishes a runtime Yap can use on this OS and arch.
+/// It has none for Intel Macs, so GGUF models cannot run there at all.
+pub fn supported_on(os: &str, arch: &str) -> bool {
+    [RuntimeKind::Cpu, RuntimeKind::Vulkan, RuntimeKind::Metal]
+        .into_iter()
+        .any(|kind| runtime_spec_for_target(os, arch, kind).is_some())
+}
+
 /// Returns the preferred GPU runtime kind for this host, if supported.
 pub fn preferred_gpu_spec() -> Option<RuntimeSpec> {
     let os = std::env::consts::OS;
@@ -838,6 +846,14 @@ mod tests {
         assert!(runtime_spec_for_target("macos", "aarch64", RuntimeKind::Metal).is_some());
         assert!(runtime_spec_for_target("linux", "x86_64", RuntimeKind::Cpu).is_some());
         assert!(runtime_spec_for_target("linux", "x86_64", RuntimeKind::Vulkan).is_some());
+    }
+
+    #[test]
+    fn llama_server_models_are_unsupported_only_on_intel_macs() {
+        assert!(supported_on("windows", "x86_64"));
+        assert!(supported_on("linux", "x86_64"));
+        assert!(supported_on("macos", "aarch64"));
+        assert!(!supported_on("macos", "x86_64"));
     }
 
     #[test]
