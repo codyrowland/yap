@@ -7,11 +7,16 @@ on:
         description: "CMake CUDA architectures (semicolon-separated)"
         required: false
         default: "75;80;86;89;120"
+      targets:
+        description: "Comma-separated job names to run, or 'all'"
+        required: false
+        default: "all"
   push:
     tags: ["gpu-runtime-v*"]
 
 jobs:
   windows-whisper-cuda:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || contains(format(',{0},', inputs.targets), ',windows-whisper-cuda,') }}
     runs-on: windows-latest
     environment: release-signing
     permissions:
@@ -29,7 +34,7 @@ jobs:
         with:
           cuda: "13.0.0"
           method: "network"
-          sub-packages: '["nvcc", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
+          sub-packages: '["nvcc", "crt", "cccl", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
 
       - name: Ensure MSBuild CUDA BuildCustomizations
         shell: pwsh
@@ -69,6 +74,7 @@ jobs:
           retention-days: 14
 
   windows-whisper-vulkan:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || contains(format(',{0},', inputs.targets), ',windows-whisper-vulkan,') }}
     runs-on: windows-latest
     environment: release-signing
     permissions:
@@ -82,9 +88,18 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1.2
-        with:
-          version: "1.4.370.0"
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'VulkanSDK'
+          $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
+          Invoke-WebRequest 'https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkan_sdk.exe?Human=true' -OutFile $exe
+          & $exe --root $sdk --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installer failed with exit code $LASTEXITCODE" }
+          foreach ($req in "$sdk\Include\vulkan\vulkan.h", "$sdk\Lib\vulkan-1.lib", "$sdk\Bin\glslc.exe") {
+            if (-not (Test-Path -LiteralPath $req)) { throw "Vulkan SDK missing expected file: $req" }
+          }
+          "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Log in to Azure
         uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
@@ -110,6 +125,7 @@ jobs:
           retention-days: 14
 
   linux-whisper-cuda:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || contains(format(',{0},', inputs.targets), ',linux-whisper-cuda,') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -145,16 +161,24 @@ jobs:
           retention-days: 14
 
   linux-whisper-vulkan:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || contains(format(',{0},', inputs.targets), ',linux-whisper-vulkan,') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies and Vulkan headers
+      - name: Install build dependencies and Vulkan SDK
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake clang libclang-dev jq zip libvulkan-dev glslc
+          sudo apt-get install -y build-essential cmake clang libclang-dev jq zip libvulkan-dev xz-utils
+          sdk="$RUNNER_TEMP/VulkanSDK"
+          mkdir -p "$sdk"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/vulkan_sdk.tar.xz" "https://sdk.lunarg.com/sdk/download/1.4.370.0/linux/vulkan_sdk.tar.xz?Human=true"
+          tar -C "$sdk" --strip-components=2 -xf "$RUNNER_TEMP/vulkan_sdk.tar.xz" 1.4.370.0/x86_64
+          test -x "$sdk/bin/glslc"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
 
       - name: Build and package Linux Whisper Vulkan worker runtime
         run: bash app/src-tauri/linux/package-gpu-runtime.sh --backend vulkan
@@ -169,6 +193,7 @@ jobs:
           retention-days: 14
 
   windows-sherpa-cuda:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || contains(format(',{0},', inputs.targets), ',windows-sherpa-cuda,') }}
     runs-on: windows-latest
     environment: release-signing
     permissions:
@@ -189,7 +214,7 @@ jobs:
         with:
           cuda: "13.0.0"
           method: "network"
-          sub-packages: '["nvcc", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
+          sub-packages: '["nvcc", "crt", "cccl", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
 
       - name: Ensure MSBuild CUDA BuildCustomizations
         shell: pwsh
@@ -272,6 +297,7 @@ jobs:
           retention-days: 14
 
   linux-sherpa-cuda:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || contains(format(',{0},', inputs.targets), ',linux-sherpa-cuda,') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
