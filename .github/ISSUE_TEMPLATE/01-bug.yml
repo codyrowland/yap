@@ -1,0 +1,69 @@
+name: Bug report
+description: Report a crash, incorrect transcription, or something else that broke.
+title: '[Bug] '
+body:
+- type: markdown
+  attributes:
+    value: '**This report is public.** Use sample text and remove recordings, personal information, private URLs,
+      and API keys. [Report security or privacy vulnerabilities privately](https://github.com/codyrowland/yap/security/advisories/new).'
+- type: textarea
+  id: problem
+  attributes:
+    label: What happened?
+    description: Tell us what you expected and what happened instead.
+    placeholder: After I release the shortcut, the same sentence appears twice in Notepad.
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: How can we reproduce it?
+    description: Include the app you dictated into and whether you held or toggled the shortcut. If it only happened
+      once, describe what you remember.
+    placeholder: '1. Open a blank document in Notepad.
+
+      2. Hold the talk shortcut and say “buy coffee.”
+
+      3. Release the shortcut.'
+  validations:
+    required: true
+- type: input
+  id: system
+  attributes:
+    label: Operating system and version
+    placeholder: Windows 11, macOS 15, or Ubuntu 24.04
+  validations:
+    required: true
+- type: input
+  id: version
+  attributes:
+    label: Yap version
+    description: Include a release number or commit if you know it.
+  validations:
+    required: false
+- type: dropdown
+  id: mode
+  attributes:
+    label: Where does transcription run?
+    options:
+    - On this device
+    - Self-hosted server
+    - Cloud provider
+    - Unsure or unrelated
+  validations:
+    required: false
+- type: input
+  id: engine
+  attributes:
+    label: Model and settings
+    description: If relevant, include the model or provider, language, and whether clean-up was enabled.
+    placeholder: Whisper base, English, clean-up off
+  validations:
+    required: false
+- type: textarea
+  id: context
+  attributes:
+    label: Anything else that might help?
+    description: For example, how often this happens, the last working version, or a short redacted error message.
+  validations:
+    required: false
