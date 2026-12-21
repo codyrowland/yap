@@ -17,7 +17,7 @@ on:
 jobs:
   windows-whisper-cuda:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || contains(format(',{0},', inputs.targets), ',windows-whisper-cuda,') }}
-    runs-on: windows-latest
+    runs-on: windows-2025
     environment: release-signing
     permissions:
       contents: read
