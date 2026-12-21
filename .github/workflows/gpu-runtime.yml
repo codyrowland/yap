@@ -34,7 +34,7 @@ jobs:
         with:
           cuda: "13.0.0"
           method: "network"
-          sub-packages: '["nvcc", "crt", "cccl", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
+          sub-packages: '["nvcc", "crt", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
 
       - name: Ensure MSBuild CUDA BuildCustomizations
         shell: pwsh
@@ -62,7 +62,7 @@ jobs:
         run: |
           $arch = '${{ inputs.cuda_architectures }}'
           if (-not $arch) { $arch = '75;80;86;89;120' }
-          app/src-tauri/windows/package-gpu-runtime.ps1 -Backend cuda -Signed -CudaArchitectures $arch
+          app/src-tauri/windows/package-gpu-runtime.ps1 -Backend cuda -Signed -CudaArchitectures $arch -TargetDir "$env:RUNNER_TEMP\cu"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -113,7 +113,7 @@ jobs:
         run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Force -Scope CurrentUser -Repository PSGallery
 
       - name: Build, sign, and package Whisper Vulkan worker runtime
-        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend vulkan -Signed
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend vulkan -Signed -TargetDir "$env:RUNNER_TEMP\vk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -214,7 +214,7 @@ jobs:
         with:
           cuda: "13.0.0"
           method: "network"
-          sub-packages: '["nvcc", "crt", "cccl", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
+          sub-packages: '["nvcc", "crt", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
 
       - name: Ensure MSBuild CUDA BuildCustomizations
         shell: pwsh

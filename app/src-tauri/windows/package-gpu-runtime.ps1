@@ -17,6 +17,7 @@ param(
     [string]$OrtCudaDir = '',
     [string]$CudnnBinDir = '',
     [string]$OutDir = '',
+    [string]$TargetDir = '',
     [string]$DownloadUrl = '',
     [switch]$LocalFileUrl
 )
@@ -133,6 +134,8 @@ if ($Backend -eq 'sherpa-cuda') {
     }
 }
 
+$buildTargetDir = if ($TargetDir) { $TargetDir } else { Join-Path $workerCrateDir "target\$Backend" }
+
 if (-not $SkipBuild) {
     if (-not $env:CMAKE_C_FLAGS_RELEASE) {
         $env:CMAKE_C_FLAGS_RELEASE = '/O2 /Ob2 /DNDEBUG /MD'
@@ -159,9 +162,9 @@ if (-not $SkipBuild) {
     Push-Location $workerCrateDir
     try {
         if ($Backend -eq 'sherpa-cuda') {
-            cargo build --locked --release --no-default-features --features sherpa-cuda --target-dir "target/$Backend"
+            cargo build --locked --release --no-default-features --features sherpa-cuda --target-dir $buildTargetDir
         } else {
-            cargo build --locked --release --features $Backend --target-dir "target/$Backend"
+            cargo build --locked --release --features $Backend --target-dir $buildTargetDir
         }
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to build yap-gpu-worker with $Backend feature"
@@ -172,7 +175,7 @@ if (-not $SkipBuild) {
 }
 
 if (-not $WorkerPath) {
-    $WorkerPath = Join-Path $workerCrateDir "target\$Backend\release\yap-gpu-worker.exe"
+    $WorkerPath = Join-Path $buildTargetDir 'release\yap-gpu-worker.exe'
 }
 if (-not (Test-Path -LiteralPath $WorkerPath)) {
     throw "Worker executable not found: $WorkerPath"
