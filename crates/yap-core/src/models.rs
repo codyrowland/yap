@@ -326,65 +326,17 @@ pub fn has_external_weights(model: &Model) -> bool {
 /// Default recommended on-device model for new installs (CPU-first, fast, high accuracy).
 pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
 
-pub const MODELS: [Model; 17] = [
-    Model {
-        id: "tiny",
-        family: Family::Whisper,
-        precision: Precision::Ggml,
-        source: DownloadSource::WhisperFile,
-        label: "tiny",
-        note: "Fastest · lowest accuracy",
-        filename: "ggml-tiny.bin",
-        bytes: 77_691_713,
-        sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
-        files: &[],
-    },
-    Model {
-        id: "base",
-        family: Family::Whisper,
-        precision: Precision::Ggml,
-        source: DownloadSource::WhisperFile,
-        label: "base",
-        note: "Fast · short notes",
-        filename: "ggml-base.bin",
-        bytes: 147_951_465,
-        sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-        files: &[],
-    },
+pub const MODELS: [Model; 10] = [
     Model {
         id: "small",
         family: Family::Whisper,
         precision: Precision::Ggml,
         source: DownloadSource::WhisperFile,
         label: "small",
-        note: "Balanced",
+        note: "99 languages · balanced on CPU",
         filename: "ggml-small.bin",
         bytes: 487_601_967,
         sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
-        files: &[],
-    },
-    Model {
-        id: "medium",
-        family: Family::Whisper,
-        precision: Precision::Ggml,
-        source: DownloadSource::WhisperFile,
-        label: "medium",
-        note: "Accurate · slower",
-        filename: "ggml-medium.bin",
-        bytes: 1_533_763_059,
-        sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
-        files: &[],
-    },
-    Model {
-        id: "large-v3",
-        family: Family::Whisper,
-        precision: Precision::Ggml,
-        source: DownloadSource::WhisperFile,
-        label: "large-v3",
-        note: "Most accurate · slowest",
-        filename: "ggml-large-v3.bin",
-        bytes: 3_095_033_483,
-        sha256: "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
         files: &[],
     },
     Model {
@@ -393,35 +345,11 @@ pub const MODELS: [Model; 17] = [
         precision: Precision::Ggml,
         source: DownloadSource::WhisperFile,
         label: "large-v3-turbo",
-        note: "Near large-v3 accuracy · much faster",
+        note: "99 languages · best Whisper accuracy · fast on GPU",
         filename: "ggml-large-v3-turbo.bin",
         bytes: 1_624_555_275,
         sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
         files: &[],
-    },
-    Model {
-        id: "parakeet-tdt-0.6b-v3",
-        family: Family::Parakeet,
-        precision: Precision::Int8,
-        source: DownloadSource::SherpaArchive,
-        label: "TDT 0.6B v3",
-        note: "25 European languages · detects language · fast on CPU",
-        filename: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-        bytes: 488_251_891,
-        sha256: "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
-        files: TRANSDUCER_INT8_VARIANT,
-    },
-    Model {
-        id: "parakeet-tdt-0.6b-v2",
-        family: Family::Parakeet,
-        precision: Precision::Int8,
-        source: DownloadSource::SherpaArchive,
-        label: "TDT 0.6B v2",
-        note: "English only · very low latency",
-        filename: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-        bytes: 482_440_461,
-        sha256: "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
-        files: TRANSDUCER_INT8_VARIANT,
     },
     Model {
         id: "fluid-speech-pro",
@@ -497,22 +425,10 @@ pub const MODELS: [Model; 17] = [
         precision: Precision::Int8,
         source: DownloadSource::SherpaArchive,
         label: "tiny",
-        note: "English · smallest · runs on any laptop",
+        note: "English · ultra-light (30 MB) · runs on any laptop",
         filename: "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
         bytes: 29_858_559,
         sha256: "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d",
-        files: MOONSHINE_VARIANT,
-    },
-    Model {
-        id: "moonshine-base-en",
-        family: Family::Moonshine,
-        precision: Precision::Int8,
-        source: DownloadSource::SherpaArchive,
-        label: "base",
-        note: "English · better accuracy, still light",
-        filename: "sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
-        bytes: 111_266_225,
-        sha256: "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891",
         files: MOONSHINE_VARIANT,
     },
     Model {
@@ -589,13 +505,37 @@ pub fn supports_sherpa_cuda(model: &Model) -> bool {
     }
 }
 
+/// Recognizes previously shipped sherpa-onnx folder models that were retired
+/// from the download catalog so existing installs continue working on upgrade.
+fn legacy_folder_spec(path: &Path) -> Option<(Family, &'static [VariantFile])> {
+    match path.file_name()?.to_str()? {
+        "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v2" => {
+            Some((Family::Parakeet, TRANSDUCER_INT8_VARIANT))
+        }
+        "moonshine-base-en" => Some((Family::Moonshine, MOONSHINE_VARIANT)),
+        _ => None,
+    }
+}
+
+/// Resolves the model family for `path`, checking the active catalog first and
+/// falling back to retired sherpa-onnx folder models still on disk.
+pub fn family_for_path(path: &Path) -> Option<Family> {
+    for_path(path)
+        .map(|model| model.family)
+        .or_else(|| legacy_folder_spec(path).map(|(family, _)| family))
+}
+
 /// Whether a saved `local_model_path` points at a complete download: a
 /// Whisper file, or a sherpa-onnx model folder with all its files. Paths that
-/// are not in the catalog (a custom whisper.cpp file) only need to exist.
+/// are not in the catalog (a custom whisper.cpp file, or a retired folder model
+/// already downloaded by an earlier Yap version) stay usable if present.
 pub fn path_installed(path: &Path) -> bool {
     match (for_path(path), path.parent()) {
         (Some(model), Some(directory)) => installed(model, directory),
-        _ => path.is_file(),
+        _ => match legacy_folder_spec(path) {
+            Some((_, files)) => folder_complete(files, path),
+            None => path.is_file(),
+        },
     }
 }
 
@@ -812,7 +752,7 @@ mod tests {
 
     #[test]
     fn model_ids_only_resolve_to_known_files() {
-        assert_eq!(model("base").unwrap().filename, "ggml-base.bin");
+        assert_eq!(model("small").unwrap().filename, "ggml-small.bin");
         assert!(model("../../secret").is_none());
         let ids = MODELS
             .iter()
@@ -829,8 +769,8 @@ mod tests {
         }
         assert!(for_path(Path::new(r"C:\other\custom.bin")).is_none());
         assert_eq!(
-            display_name(model("parakeet-tdt-0.6b-v3").unwrap()),
-            "Parakeet TDT 0.6B v3"
+            display_name(model("cohere-transcribe-2.0-nano").unwrap()),
+            "Cohere Transcribe 2.0 Nano"
         );
         let default_model = model(DEFAULT_MODEL_ID).expect("default model must exist in catalog");
         assert_eq!(default_model.family, Family::Cohere);
@@ -838,8 +778,27 @@ mod tests {
             !supports_sherpa_cuda(default_model),
             "default model must run on CPU without requiring GPU runtimes"
         );
-        assert!(model("cohere-transcribe-14-lang").is_none());
-        assert!(model("cohere-transcribe-2.0-nano-fp").is_none());
+        for retired in [
+            "tiny",
+            "base",
+            "medium",
+            "large-v3",
+            "parakeet-tdt-0.6b-v2",
+            "parakeet-tdt-0.6b-v3",
+            "moonshine-base-en",
+            "cohere-transcribe-14-lang",
+            "cohere-transcribe-2.0-nano-fp",
+        ] {
+            assert!(model(retired).is_none(), "{retired} should be retired");
+        }
+        assert_eq!(
+            family_for_path(Path::new(r"C:\Users\Test\models\parakeet-tdt-0.6b-v3")),
+            Some(Family::Parakeet)
+        );
+        assert_eq!(
+            family_for_path(Path::new(r"C:\Users\Test\models\moonshine-base-en")),
+            Some(Family::Moonshine)
+        );
         let cohere2 = model("cohere-transcribe-2.0").unwrap();
         assert!(uses_llama_server(cohere2));
         assert!(!supports_sherpa_cuda(cohere2));
@@ -851,7 +810,7 @@ mod tests {
     #[test]
     fn folder_models_count_as_installed() {
         let directory = temp_dir("path-installed");
-        let model = model("parakeet-tdt-0.6b-v3").unwrap();
+        let model = model("nemotron-streaming-en-0.6b").unwrap();
         let folder = path(model, &directory);
         assert!(!path_installed(&folder));
         fs::create_dir_all(&folder).unwrap();
@@ -861,6 +820,16 @@ mod tests {
         assert!(!path_installed(&folder), "unfinished unpack must not count");
         fs::write(folder.join(COMPLETE_MARKER), []).unwrap();
         assert!(path_installed(&folder));
+
+        // Retired Parakeet folders already on disk remain usable.
+        let legacy = directory.join("parakeet-tdt-0.6b-v3");
+        fs::create_dir_all(&legacy).unwrap();
+        for file in TRANSDUCER_FILES {
+            fs::write(legacy.join(file), b"x").unwrap();
+        }
+        fs::write(legacy.join(COMPLETE_MARKER), []).unwrap();
+        assert!(path_installed(&legacy));
+
         let custom = directory.join("my-finetune.bin");
         assert!(!path_installed(&custom));
         fs::write(&custom, b"x").unwrap();
@@ -888,21 +857,21 @@ mod tests {
 
     #[cfg(feature = "downloads")]
     #[test]
-    fn unpacks_only_the_needed_parakeet_files() {
+    fn unpacks_only_the_needed_transducer_files() {
         let directory = temp_dir("unpack");
         let source = directory.join("model.tar.bz2");
         fs::write(
             &source,
             archive(&[
-                ("sherpa-onnx-nemo-parakeet/encoder.int8.onnx", b"e"),
-                ("sherpa-onnx-nemo-parakeet/decoder.int8.onnx", b"d"),
-                ("sherpa-onnx-nemo-parakeet/joiner.int8.onnx", b"j"),
-                ("sherpa-onnx-nemo-parakeet/tokens.txt", b"t"),
-                ("sherpa-onnx-nemo-parakeet/test_wavs/0.wav", b"w"),
+                ("sherpa-onnx-nemotron/encoder.int8.onnx", b"e"),
+                ("sherpa-onnx-nemotron/decoder.int8.onnx", b"d"),
+                ("sherpa-onnx-nemotron/joiner.int8.onnx", b"j"),
+                ("sherpa-onnx-nemotron/tokens.txt", b"t"),
+                ("sherpa-onnx-nemotron/test_wavs/0.wav", b"w"),
             ]),
         )
         .unwrap();
-        let destination = directory.join("parakeet-tdt-0.6b-v3");
+        let destination = directory.join("nemotron-streaming-en-0.6b");
         unpack_tar_bz2(
             &source,
             &destination,
@@ -911,7 +880,7 @@ mod tests {
         )
         .unwrap();
         assert!(installed(
-            model("parakeet-tdt-0.6b-v3").unwrap(),
+            model("nemotron-streaming-en-0.6b").unwrap(),
             &directory
         ));
         assert_eq!(fs::read(destination.join("tokens.txt")).unwrap(), b"t");
@@ -979,8 +948,8 @@ mod tests {
     #[test]
     fn variant_files_track_external_weights_and_verify_sizes() {
         let directory = temp_dir("variant-ext");
-        let fp_dir = directory.join("parakeet-tdt-0.6b-v3-fp32");
-        let int8_dir = path(model("parakeet-tdt-0.6b-v3").unwrap(), &directory);
+        let fp_dir = directory.join("nemotron-streaming-en-0.6b-fp32");
+        let int8_dir = path(model("nemotron-streaming-en-0.6b").unwrap(), &directory);
         assert_ne!(fp_dir, int8_dir);
 
         const FP_VARIANT: &[VariantFile] = &[

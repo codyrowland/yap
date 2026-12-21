@@ -658,11 +658,11 @@ mod tests {
         use crate::speech::LocalEngine;
         let mut settings = Settings::default();
         assert!(settings.speech_config().is_err());
-        settings.local_model_path = Some("models/ggml-base.bin".into());
+        settings.local_model_path = Some("models/ggml-small.bin".into());
         assert!(matches!(
             settings.speech_config(),
             Ok(SpeechConfig::Local { model_id, engine: LocalEngine::Whisper, .. })
-                if model_id == "base"
+                if model_id == "small"
         ));
         settings.local_model_path = Some("models/parakeet-tdt-0.6b-v3".into());
         assert!(matches!(

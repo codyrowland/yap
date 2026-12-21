@@ -23,7 +23,7 @@ There's no analytics, no telemetry and no account. Once you've downloaded a loca
 ## What's good about it
 
 - **Dictate into other apps.** Keep the same text field focused until your words appear. [Wayland](#linux) has additional requirements.
-- **Lots of models to choose from.** Cohere Transcribe, Fluid Speech, Qwen3-ASR, Parakeet, Whisper, Moonshine and Nemotron, from tiny and fast to big and accurate.
+- **Lots of models to choose from.** Cohere Transcribe, Fluid Speech, Qwen3-ASR, Whisper, Nemotron Streaming and Moonshine, from ultra-light to top-of-the-leaderboard accuracy.
 - **Live text.** With a streaming model, your words show up while you're still talking.
 - **Optional clean-up on Windows.** A small model on your computer can strip out the "um"s and false starts, fix punctuation and turn spoken lists into bullet points.
 
@@ -51,11 +51,8 @@ Grab a model in Settings and Yap runs it locally. No internet needed after the d
 | Cohere Transcribe 2.0 (2B) | 2.3 GB | Highest accuracy across 14 languages with auto language detection; runs on CPU or GPU (Vulkan/Metal) via a lightweight `llama-server` runtime. |
 | Fluid Speech Pro / Pro (Clean) | 801 MB | Dictation-tuned across 25 European languages; Clean mode removes filler words and repeats. Very fast with NVIDIA GPU acceleration. |
 | Qwen3-ASR 1.7B (Q8) | 2.5 GB | 30 languages and 22 Chinese dialects, auto-detects language; runs on CPU or GPU (Vulkan/Metal) via a lightweight `llama-server` runtime. |
-| Parakeet TDT 0.6B v3 | 488 MB | Fast on CPU, 25 European languages, figures out the language on its own. |
-| Parakeet TDT 0.6B v2 | 482 MB | English only, really quick. |
-| Whisper tiny / base / small | 78 MB to 488 MB | 99 languages. Smaller is faster, bigger is more accurate. |
-| Whisper medium / large-v3 / large-v3-turbo | 1.5 GB to 3.1 GB | 99 languages, best accuracy. large-v3-turbo is nearly as good as large-v3 and a lot faster (especially on GPU). |
-| Moonshine tiny / base | 30 MB / 111 MB | English. Light enough for older or low-power laptops. |
+| Whisper small / large-v3-turbo | 488 MB / 1.6 GB | 99 languages. `small` is balanced on CPU; `large-v3-turbo` is fast and accurate on GPU. |
+| Moonshine tiny | 30 MB | English. Ultra-light for older or low-power laptops. |
 | Nemotron Streaming (EN, or 3.5 multilingual) | about 470 MB | Shows your words in the overlay while you're still talking. |
 
 **Optional GPU acceleration:** Off by default (CPU-only installs stay lightweight and need no GPU drivers). In **Settings → On-device**, you can switch **Hardware acceleration** to **Automatic** or **GPU preferred**. On Windows with an NVIDIA RTX/CUDA 13-compatible GPU, Yap isolates GPU inference in an optional worker process for Whisper and Fluid Speech Pro; **Cohere Transcribe 2.0 (2B)** and **Qwen3-ASR 1.7B** use a lightweight Vulkan/Metal `llama-server` runtime (verified on Windows RTX 3080). Yap falls back to local CPU if the GPU is unavailable, and removing GPU runtimes leaves downloaded CPU models intact.
@@ -82,7 +79,7 @@ Off by default. Download one of the clean-up models in Settings and flip it on: 
 - Windows 10 or 11 (64-bit), macOS 11.3 or later (Apple Silicon or Intel), or x86-64 Linux (AppImage built on Ubuntu 22.04, see [Linux](#linux) for session requirements)
 - A microphone
 - For Whisper on x86-64, a processor with AVX2, FMA and F16C.
-- For on-device models, some disk space for the model you pick. Cohere 2.0 Nano, Parakeet, and the smaller Whisper models run fine on a normal laptop CPU.
+- For on-device models, some disk space for the model you pick. Cohere 2.0 Nano, Whisper small, and Moonshine tiny run fine on a normal laptop CPU.
 
 ## Install
 

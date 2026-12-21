@@ -106,7 +106,7 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="what"><strong>Spoken language</strong><span>Used by Whisper, Cohere Transcribe, Nemotron 3.5 and cloud providers; auto-detect adds a short delay on the first words. Parakeet, Fluid Speech and Qwen3-ASR detect the language themselves; Moonshine and Nemotron EN are English only.</span></div>
+              <div class="what"><strong>Spoken language</strong><span>Used by Whisper, Cohere Transcribe, Nemotron 3.5 and cloud providers; auto-detect adds a short delay on the first words. Fluid Speech and Qwen3-ASR detect the language themselves; Moonshine and Nemotron EN are English only.</span></div>
               <div class="control"><select id="language" class="input"></select></div>
             </div>
           </div>
@@ -648,10 +648,9 @@
       { id: 'cohere', name: 'Cohere Transcribe', vendor: 'Cohere Labs', langs: '14 languages · recommended default on CPU · high accuracy' },
       { id: 'fluidvoice', name: 'Fluid Speech', vendor: 'FluidVoice Labs', langs: '25 European languages · dictation-tuned · detects language' },
       { id: 'qwen3asr', name: 'Qwen3-ASR', vendor: 'Alibaba / Qwen', langs: '30 languages & 22 dialects · auto-detects language · CPU or GPU (Vulkan/Metal)' },
-      { id: 'parakeet', name: 'Parakeet', vendor: 'NVIDIA', langs: 'English · 25 European languages (v3) · fast on CPU' },
       { id: 'whisper', name: 'Whisper', vendor: 'OpenAI', langs: '99 languages · uses the spoken-language setting' },
       { id: 'nemotron', name: 'Nemotron Streaming', vendor: 'NVIDIA', langs: 'Text appears in the overlay while you speak' },
-      { id: 'moonshine', name: 'Moonshine', vendor: 'Useful Sensors', langs: 'English · tiny, for low-power laptops' }
+      { id: 'moonshine', name: 'Moonshine', vendor: 'Useful Sensors', langs: 'English · ultra-light (30 MB), for low-power laptops' }
     ];
     const formatBytes = Models.formatBytes;
     const icon = path => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
@@ -894,6 +893,7 @@
       container.replaceChildren();
       for (const family of FAMILIES) {
         const models = catalog.models.filter(m => m.family === family.id);
+        if (!models.length) continue;
         const ready = models.filter(m => m.path).length;
         const inUse = models.some(m => m.path && m.path === settings.localModelPath);
         const loading = downloads.active && models.some(m => m.id === downloads.active.id);

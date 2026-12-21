@@ -117,7 +117,7 @@ impl SpeechConfig {
         let engine = if model.is_some_and(crate::models::uses_llama_server) {
             LocalEngine::LlamaServer
         } else {
-            match model.map(|model| model.family) {
+            match crate::models::family_for_path(&artifact) {
                 Some(
                     Family::Parakeet | Family::FluidVoice | Family::Cohere | Family::Moonshine,
                 ) => LocalEngine::SherpaOffline,
@@ -245,8 +245,7 @@ pub fn load_local_config(
             acceleration,
             ..
         } => {
-            let family = crate::models::for_path(artifact)
-                .map(|model| model.family)
+            let family = crate::models::family_for_path(artifact)
                 .ok_or_else(|| SpeechError::ModelNotFound("Unknown on-device model".to_owned()))?;
             Ok(Box::new(sherpa::OfflineSherpa::load(
                 family,

@@ -40,7 +40,7 @@ fn local_paths_select_the_correct_provider_without_loading_weights() {
 #[test]
 fn local_with_acceleration_preserves_preference_and_device() {
     let config = SpeechConfig::local_with_acceleration(
-        "models/ggml-base.bin".into(),
+        "models/ggml-small.bin".into(),
         Acceleration::Gpu,
         Some(1),
     );
@@ -55,9 +55,25 @@ fn local_with_acceleration_preserves_preference_and_device() {
         panic!("expected local config");
     };
     assert_eq!(engine, LocalEngine::Whisper);
-    assert_eq!(model_id, "base");
+    assert_eq!(model_id, "small");
     assert_eq!(acceleration, Acceleration::Gpu);
     assert_eq!(gpu_device, Some(1));
+
+    // Previously installed retired models keep resolving to their engine.
+    assert!(matches!(
+        SpeechConfig::local("models/parakeet-tdt-0.6b-v3".into()),
+        SpeechConfig::Local {
+            engine: LocalEngine::SherpaOffline,
+            ..
+        }
+    ));
+    assert!(matches!(
+        SpeechConfig::local("models/ggml-base.bin".into()),
+        SpeechConfig::Local {
+            engine: LocalEngine::Whisper,
+            ..
+        }
+    ));
 }
 
 #[test]
