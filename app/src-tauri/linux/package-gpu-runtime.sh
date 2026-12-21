@@ -88,6 +88,7 @@ CUDA_VERSION="13"
 CUDA_MAJOR="13"
 CUBLAS_SO=""
 CUBLAS_LT_SO=""
+CUDART_SO=""
 CUDA_LICENSE=""
 
 if [[ "$NEEDS_CUDA" -eq 1 ]]; then
@@ -118,6 +119,7 @@ if [[ "$NEEDS_CUDA" -eq 1 ]]; then
 
   CUBLAS_SO="$(readlink -f "$CUDA_LIB_DIR/libcublas.so.$CUDA_MAJOR")"
   CUBLAS_LT_SO="$(readlink -f "$CUDA_LIB_DIR/libcublasLt.so.$CUDA_MAJOR")"
+  CUDART_SO="$(readlink -f "$CUDA_LIB_DIR/libcudart.so.$CUDA_MAJOR" || true)"
   CUDA_LICENSE=""
   for lic in "$CUDA_ROOT/LICENSE" "$CUDA_ROOT/EULA.txt" "$CUDA_ROOT/doc/EULA.txt" /usr/share/doc/cuda-documentation-*/copyright /usr/share/doc/cuda-cudart-*/copyright; do
     if [[ -f "$lic" ]]; then
@@ -125,7 +127,7 @@ if [[ "$NEEDS_CUDA" -eq 1 ]]; then
       break
     fi
   done
-  for req in "$CUBLAS_SO" "$CUBLAS_LT_SO" "$CUDA_LICENSE"; do
+  for req in "$CUBLAS_SO" "$CUBLAS_LT_SO" "$CUDART_SO" "$CUDA_LICENSE"; do
     if [[ -z "$req" || ! -f "$req" ]]; then
       echo "Required CUDA Toolkit file missing: ${req:-CUDA LICENSE/EULA}" >&2
       exit 1
@@ -266,12 +268,15 @@ if [[ "$BACKEND" == "sherpa-cuda" ]]; then
     resolved_ort="$(readlink -f "$ORT_CUDA_DIR/$ort_so")"
     cp "$resolved_ort" "$STAGING_DIR/$ort_so"
     add_required_file "$ort_so" "Microsoft Corporation"
-    soname="$(readelf -d "$resolved_ort" 2>/dev/null | sed -n 's/.*(SONAME).*\[//;s/\].*//p' | head -n 1 || true)"
-    if [[ -n "$soname" && "$soname" != "$ort_so" && ! -f "$STAGING_DIR/$soname" ]]; then
-      cp "$resolved_ort" "$STAGING_DIR/$soname"
-      add_required_file "$soname" "Microsoft Corporation"
-    fi
   done
+  # The ONNX Runtime CUDA provider also links cuRAND.
+  curand_so="$(readlink -f "$CUDA_LIB_DIR/libcurand.so.10" || true)"
+  if [[ -z "$curand_so" || ! -f "$curand_so" ]]; then
+    echo "Missing libcurand.so.10 in $CUDA_LIB_DIR" >&2
+    exit 1
+  fi
+  cp "$curand_so" "$STAGING_DIR/libcurand.so.10"
+  add_required_file "libcurand.so.10" "NVIDIA Corporation"
   for cudnn_path in "$CUDNN_LIB_DIR"/libcudnn*.so.9; do
     cudnn_name="$(basename "$cudnn_path")"
     cp "$(readlink -f "$cudnn_path")" "$STAGING_DIR/$cudnn_name"
@@ -283,10 +288,29 @@ if [[ "$NEEDS_CUDA" -eq 1 ]]; then
   # Copy resolved libraries under their SONAMEs so LD_LIBRARY_PATH finds them directly.
   cp "$CUBLAS_SO" "$STAGING_DIR/libcublas.so.$CUDA_MAJOR"
   cp "$CUBLAS_LT_SO" "$STAGING_DIR/libcublasLt.so.$CUDA_MAJOR"
+  cp "$CUDART_SO" "$STAGING_DIR/libcudart.so.$CUDA_MAJOR"
   cp "$CUDA_LICENSE" "$STAGING_DIR/NVIDIA-CUDA-LICENSE.txt"
   add_required_file "libcublas.so.$CUDA_MAJOR" "NVIDIA Corporation"
   add_required_file "libcublasLt.so.$CUDA_MAJOR" "NVIDIA Corporation"
+  add_required_file "libcudart.so.$CUDA_MAJOR" "NVIDIA Corporation"
 fi
+
+# Every library the package links must be bundled or come from the OS or GPU
+# driver. This machine has the CUDA Toolkit installed; users' machines do not.
+for staged in "$STAGING_DIR"/*; do
+  while read -r needed; do
+    case "$needed" in
+      libc.so.6 | libm.so.6 | libdl.so.2 | librt.so.1 | libpthread.so.0 | ld-linux-x86-64.so.2) ;;
+      libstdc++.so.6 | libgcc_s.so.1 | libz.so.1 | libcuda.so.1 | libvulkan.so.1) ;;
+      *)
+        if [[ ! -f "$STAGING_DIR/$needed" ]]; then
+          echo "Incomplete package: $(basename "$staged") needs $needed, which is not bundled" >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done < <(readelf -d "$staged" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+done
 
 ZIP_PATH="$OUT_DIR/$ZIP_NAME"
 rm -f "$ZIP_PATH"
@@ -302,7 +326,7 @@ if [[ -z "$DOWNLOAD_URL" ]]; then
   if [[ "$LOCAL_FILE_URL" -eq 1 ]]; then
     DOWNLOAD_URL="file://$(realpath "$ZIP_PATH")"
   else
-    DOWNLOAD_URL="https://github.com/codyrowland/yap/releases/download/v$APP_VERSION/$ZIP_NAME"
+    DOWNLOAD_URL="https://github.com/codyrowland/yap/releases/download/runtimes-v1/$ZIP_NAME"
   fi
 fi
 

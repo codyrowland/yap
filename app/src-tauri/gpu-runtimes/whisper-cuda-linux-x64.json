@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "whisper-cuda",
+  "label": "Whisper NVIDIA CUDA runtime",
+  "version": "0.2.7-cuda13",
+  "backend": "cuda",
+  "platform": "linux",
+  "arch": "x86_64",
+  "protocolVersion": 1,
+  "supportedDevices": [
+    "NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)"
+  ],
+  "minDriverVersion": "580.00",
+  "minAppVersion": "0.2.7",
+  "maxAppVersion": null,
+  "downloadUrl": "https://github.com/codyrowland/yap/releases/download/runtimes-v1/yap-gpu-worker-whisper-cuda-linux-x64.zip",
+  "downloadBytes": 608747894,
+  "installedBytes": 801221800,
+  "sha256": "a2acd6a7b7d57e757950b344cfece6d9a351e988cbe2d6cb55d2a12d73996914",
+  "executable": "yap-gpu-worker",
+  "requiredFiles": [
+    {
+      "name": "yap-gpu-worker",
+      "bytes": 204731648,
+      "sha256": "69cd4d31a24e2dde0577b54113c8c8ecb355d4b9bc6c8a985e53e6f91fcdc27c",
+      "signer": null
+    },
+    {
+      "name": "libcublas.so.13",
+      "bytes": 54177976,
+      "sha256": "25cde432108543626df85d887c730bf2cab96803ca16f9654e4abc8d2b45833e",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcublasLt.so.13",
+      "bytes": 541607888,
+      "sha256": "1489aeb75d55ee55782798343ac66f57771d561cc1fe1e0491568deefa0e6515",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudart.so.13",
+      "bytes": 704288,
+      "sha256": "6876f4841bdbe30b187dcf8d7a7d2d6579bf12a36eeb430c7b28484ccdeed89a",
+      "signer": "NVIDIA Corporation"
+    }
+  ],
+  "signing": {
+    "workerSigner": "Yap release build (SHA-256 verified)",
+    "thirdPartySigner": "NVIDIA Corporation",
+    "licenseFile": "NVIDIA-CUDA-LICENSE.txt",
+    "redistributionNote": "Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A."
+  }
+}

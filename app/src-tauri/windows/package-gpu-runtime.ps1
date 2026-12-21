@@ -346,7 +346,7 @@ if (-not $DownloadUrl) {
         $normalized = ($zipInfo.FullName -replace '\\', '/').TrimStart('/')
         $DownloadUrl = "file:///$normalized"
     } else {
-        $DownloadUrl = "https://github.com/codyrowland/yap/releases/download/v$appVersion/$zipName"
+        $DownloadUrl = "https://github.com/codyrowland/yap/releases/download/runtimes-v1/$zipName"
     }
 }
 

@@ -73,201 +73,36 @@ pub struct RuntimeManifest {
     pub signing: SigningInfo,
 }
 
-/// Built-in metadata for optional out-of-process Whisper GPU runtimes for a
-/// specific target OS and architecture.
+/// Manifests of the published GPU runtime packages for a specific target OS and
+/// architecture, or `None` when no optional runtime exists for that target.
 ///
-/// Download URL, byte sizes, and SHA-256 hashes are populated when signed GPU
-/// runtime release assets are published, or supplied locally via
-/// `YAP_GPU_RUNTIME_MANIFEST` during staging/testing.
+/// These are the manifests CI generated next to each package, pointing at the
+/// `runtimes-v1` GitHub release. App releases share those assets, so they must
+/// never be replaced: publish rebuilt packages under a new tag instead.
+/// `YAP_GPU_RUNTIME_MANIFEST` overrides them for staging and testing.
 pub fn builtin_manifest_for_target(id: &str, os: &str, arch: &str) -> Option<RuntimeManifest> {
-    let exe = if os == "windows" {
-        "yap-gpu-worker.exe"
-    } else {
-        "yap-gpu-worker"
+    let json = match (id, os, arch) {
+        (WHISPER_CUDA_ID, "windows", "x86_64") => {
+            include_str!("../gpu-runtimes/whisper-cuda-windows-x64.json")
+        }
+        (WHISPER_CUDA_ID, "linux", "x86_64") => {
+            include_str!("../gpu-runtimes/whisper-cuda-linux-x64.json")
+        }
+        (WHISPER_VULKAN_ID, "windows", "x86_64") => {
+            include_str!("../gpu-runtimes/whisper-vulkan-windows-x64.json")
+        }
+        (WHISPER_VULKAN_ID, "linux", "x86_64") => {
+            include_str!("../gpu-runtimes/whisper-vulkan-linux-x64.json")
+        }
+        (SHERPA_CUDA_ID, "windows", "x86_64") => {
+            include_str!("../gpu-runtimes/sherpa-cuda-windows-x64.json")
+        }
+        (SHERPA_CUDA_ID, "linux", "x86_64") => {
+            include_str!("../gpu-runtimes/sherpa-cuda-linux-x64.json")
+        }
+        _ => return None,
     };
-    match (id, os, arch) {
-        (WHISPER_CUDA_ID, "windows", "x86_64") => Some(RuntimeManifest {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            id: WHISPER_CUDA_ID.to_owned(),
-            label: "Whisper NVIDIA CUDA runtime".to_owned(),
-            version: format!("{APP_VERSION}-cuda13"),
-            backend: "cuda".to_owned(),
-            platform: "windows".to_owned(),
-            arch: "x86_64".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            supported_devices: vec![
-                "NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)".to_owned(),
-            ],
-            min_driver_version: "580.00".to_owned(),
-            min_app_version: APP_VERSION.to_owned(),
-            max_app_version: None,
-            download_url: String::new(),
-            download_bytes: 0,
-            installed_bytes: 0,
-            sha256: String::new(),
-            executable: exe.to_owned(),
-            required_files: Vec::new(),
-            signing: SigningInfo {
-                worker_signer: "Yap (Azure Artifact Signing)".to_owned(),
-                third_party_signer: Some("NVIDIA Corporation".to_owned()),
-                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
-                redistribution_note:
-                    "Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A."
-                        .to_owned(),
-            },
-        }),
-        (WHISPER_CUDA_ID, "linux", "x86_64") => Some(RuntimeManifest {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            id: WHISPER_CUDA_ID.to_owned(),
-            label: "Whisper NVIDIA CUDA runtime".to_owned(),
-            version: format!("{APP_VERSION}-cuda13"),
-            backend: "cuda".to_owned(),
-            platform: "linux".to_owned(),
-            arch: "x86_64".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            supported_devices: vec![
-                "NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)".to_owned(),
-            ],
-            min_driver_version: "580.00".to_owned(),
-            min_app_version: APP_VERSION.to_owned(),
-            max_app_version: None,
-            download_url: String::new(),
-            download_bytes: 0,
-            installed_bytes: 0,
-            sha256: String::new(),
-            executable: exe.to_owned(),
-            required_files: Vec::new(),
-            signing: SigningInfo {
-                worker_signer: "Yap release build (SHA-256 verified)".to_owned(),
-                third_party_signer: Some("NVIDIA Corporation".to_owned()),
-                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
-                redistribution_note:
-                    "Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A."
-                        .to_owned(),
-            },
-        }),
-        (WHISPER_VULKAN_ID, "windows", "x86_64") => Some(RuntimeManifest {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            id: WHISPER_VULKAN_ID.to_owned(),
-            label: "Whisper Vulkan GPU runtime".to_owned(),
-            version: format!("{APP_VERSION}-vulkan"),
-            backend: "vulkan".to_owned(),
-            platform: "windows".to_owned(),
-            arch: "x86_64".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            supported_devices: vec![
-                "AMD, Intel, and NVIDIA GPUs with Vulkan 1.2+ drivers".to_owned(),
-            ],
-            min_driver_version: String::new(),
-            min_app_version: APP_VERSION.to_owned(),
-            max_app_version: None,
-            download_url: String::new(),
-            download_bytes: 0,
-            installed_bytes: 0,
-            sha256: String::new(),
-            executable: exe.to_owned(),
-            required_files: Vec::new(),
-            signing: SigningInfo {
-                worker_signer: "Yap (Azure Artifact Signing)".to_owned(),
-                third_party_signer: None,
-                license_file: None,
-                redistribution_note:
-                    "Uses the system Vulkan loader (vulkan-1.dll) provided by your GPU driver."
-                        .to_owned(),
-            },
-        }),
-        (WHISPER_VULKAN_ID, "linux", "x86_64") => Some(RuntimeManifest {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            id: WHISPER_VULKAN_ID.to_owned(),
-            label: "Whisper Vulkan GPU runtime".to_owned(),
-            version: format!("{APP_VERSION}-vulkan"),
-            backend: "vulkan".to_owned(),
-            platform: "linux".to_owned(),
-            arch: "x86_64".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            supported_devices: vec![
-                "AMD, Intel, and NVIDIA GPUs with Vulkan 1.2+ drivers".to_owned(),
-            ],
-            min_driver_version: String::new(),
-            min_app_version: APP_VERSION.to_owned(),
-            max_app_version: None,
-            download_url: String::new(),
-            download_bytes: 0,
-            installed_bytes: 0,
-            sha256: String::new(),
-            executable: exe.to_owned(),
-            required_files: Vec::new(),
-            signing: SigningInfo {
-                worker_signer: "Yap release build (SHA-256 verified)".to_owned(),
-                third_party_signer: None,
-                license_file: None,
-                redistribution_note:
-                    "Uses the system Vulkan loader (libvulkan.so.1) provided by your GPU driver."
-                        .to_owned(),
-            },
-        }),
-        (SHERPA_CUDA_ID, "windows", "x86_64") => Some(RuntimeManifest {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            id: SHERPA_CUDA_ID.to_owned(),
-            label: "ONNX NVIDIA CUDA runtime (Fluid Speech)".to_owned(),
-            version: format!("{APP_VERSION}-sherpa-cuda13"),
-            backend: "cuda".to_owned(),
-            platform: "windows".to_owned(),
-            arch: "x86_64".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            supported_devices: vec![
-                "NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)".to_owned(),
-            ],
-            min_driver_version: "580.00".to_owned(),
-            min_app_version: APP_VERSION.to_owned(),
-            max_app_version: None,
-            download_url: String::new(),
-            download_bytes: 0,
-            installed_bytes: 0,
-            sha256: String::new(),
-            executable: exe.to_owned(),
-            required_files: Vec::new(),
-            signing: SigningInfo {
-                worker_signer: "Yap (Azure Artifact Signing)".to_owned(),
-                third_party_signer: Some("NVIDIA Corporation".to_owned()),
-                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
-                redistribution_note:
-                    "Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker."
-                        .to_owned(),
-            },
-        }),
-        (SHERPA_CUDA_ID, "linux", "x86_64") => Some(RuntimeManifest {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            id: SHERPA_CUDA_ID.to_owned(),
-            label: "ONNX NVIDIA CUDA runtime (Fluid Speech)".to_owned(),
-            version: format!("{APP_VERSION}-sherpa-cuda13"),
-            backend: "cuda".to_owned(),
-            platform: "linux".to_owned(),
-            arch: "x86_64".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            supported_devices: vec![
-                "NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)".to_owned(),
-            ],
-            min_driver_version: "580.00".to_owned(),
-            min_app_version: APP_VERSION.to_owned(),
-            max_app_version: None,
-            download_url: String::new(),
-            download_bytes: 0,
-            installed_bytes: 0,
-            sha256: String::new(),
-            executable: exe.to_owned(),
-            required_files: Vec::new(),
-            signing: SigningInfo {
-                worker_signer: "Yap release build (SHA-256 verified)".to_owned(),
-                third_party_signer: Some("NVIDIA Corporation".to_owned()),
-                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
-                redistribution_note:
-                    "Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker."
-                        .to_owned(),
-            },
-        }),
-        _ => None,
-    }
+    Some(serde_json::from_str(json).expect("embedded GPU runtime manifests are valid JSON"))
 }
 
 /// Built-in metadata for optional GPU runtimes on the current host OS/arch.
@@ -1987,7 +1822,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires packaged GPU runtime manifest (YAP_GPU_RUNTIME_MANIFEST), Whisper model, and synthetic PCM"]
+    #[ignore = "installs a published (or YAP_GPU_RUNTIME_MANIFEST) GPU runtime; needs a GPU, a model, and synthetic PCM"]
     fn real_packaged_runtime_installs_runs_isolated_without_cuda_path_and_removes_cleanly() {
         use std::process::{Command, Stdio};
         use std::sync::Arc;
@@ -2012,15 +1847,15 @@ mod tests {
             }
         }
 
-        let (manifest, allow_local) = load_manifest(WHISPER_CUDA_ID)
+        // Any runtime for this host can be exercised; Whisper CUDA is the default.
+        let id =
+            std::env::var("YAP_TEST_RUNTIME_ID").unwrap_or_else(|_| WHISPER_CUDA_ID.to_owned());
+        let (manifest, allow_local) = load_manifest(&id)
             .expect("load_manifest")
             .expect("manifest must exist");
-        let model_path = PathBuf::from(
-            std::env::var("YAP_TEST_WHISPER_MODEL").expect("set YAP_TEST_WHISPER_MODEL"),
-        );
-        let pcm_path = PathBuf::from(
-            std::env::var("YAP_TEST_SYNTHETIC_PCM").expect("set YAP_TEST_SYNTHETIC_PCM"),
-        );
+        let model_path =
+            PathBuf::from(std::env::var("YAP_TEST_MODEL").expect("set YAP_TEST_MODEL"));
+        let pcm_path = PathBuf::from(std::env::var("YAP_TEST_PCM").expect("set YAP_TEST_PCM"));
         let pcm_bytes = fs::read(&pcm_path).expect("read PCM");
         let samples: Vec<f32> = pcm_bytes
             .chunks_exact(4)
@@ -2095,18 +1930,19 @@ mod tests {
                 );
                 let handshake = probe.probe().map_err(|e| e.message())?;
                 probe.stop();
-                assert_eq!(handshake.backend, "cuda");
+                assert_eq!(handshake.backend, manifest.backend);
                 assert!(!handshake.adapters.is_empty());
                 Ok(())
             },
         )
         .expect("packaged runtime install and isolated probe must succeed");
 
-        // 2. Verify offline restart discovery + real CUDA transcription without CUDA_PATH.
+        // 2. Verify offline restart discovery + real GPU transcription without CUDA_PATH.
         let app_data_for_resolver = app_data.clone();
+        let id_for_resolver = id.clone();
         let manager = Arc::new(WorkerManager::new(
             Arc::new(move || {
-                resolve_verified_worker_binary(&app_data_for_resolver, WHISPER_CUDA_ID)
+                resolve_verified_worker_binary(&app_data_for_resolver, &id_for_resolver)
             }),
             make_spawner(),
             WorkerConfig::default(),
@@ -2120,24 +1956,24 @@ mod tests {
             cpu_loader,
             &AtomicBool::new(false),
         )
-        .expect("load whisper on installed CUDA runtime");
-        assert_eq!(key.backend, "cuda");
+        .expect("load model on installed GPU runtime");
+        assert_eq!(key.backend, manifest.backend);
         let transcript = provider
             .transcribe(&samples, &AtomicBool::new(false))
-            .expect("transcribe on isolated CUDA runtime");
+            .expect("transcribe on isolated GPU runtime");
         assert!(
             transcript.text.to_lowercase().contains("player health"),
             "unexpected transcript: {}",
             transcript.text
         );
         let status = manager.status();
-        assert_eq!(status.active_backend, "cuda");
+        assert_eq!(status.active_backend, manifest.backend);
         assert!(status.verified);
         drop(provider);
         manager.stop();
 
         // 3. Remove runtime -> CPU models untouched, worker_installed becomes false.
-        remove_runtime(&app_data, WHISPER_CUDA_ID).expect("remove runtime");
+        remove_runtime(&app_data, &id).expect("remove runtime");
         assert!(!manager.worker_installed());
         assert_eq!(
             fs::read(&sentinel_cpu_model).unwrap(),
@@ -2174,6 +2010,32 @@ mod tests {
 
         assert!(builtin_manifest_for_target(WHISPER_CUDA_ID, "macos", "aarch64").is_none());
         assert!(builtin_manifest_for_target(SHERPA_CUDA_ID, "macos", "aarch64").is_none());
+    }
+
+    #[test]
+    fn builtin_manifests_are_published_and_installable_by_this_app() {
+        for id in [WHISPER_CUDA_ID, WHISPER_VULKAN_ID, SHERPA_CUDA_ID] {
+            for os in ["windows", "linux"] {
+                let manifest = builtin_manifest_for_target(id, os, "x86_64").unwrap();
+                manifest
+                    .validate(false)
+                    .unwrap_or_else(|error| panic!("{id}/{os}: {error}"));
+                manifest
+                    .check_compatibility(os, "x86_64", APP_VERSION, None)
+                    .unwrap_or_else(|error| panic!("{id}/{os}: {error}"));
+                assert_eq!(manifest.id, id);
+                assert_eq!(
+                    manifest.download_url,
+                    format!(
+                        "https://github.com/codyrowland/yap/releases/download/runtimes-v1/yap-gpu-worker-{id}-{os}-x64.zip"
+                    )
+                );
+                assert_eq!(
+                    manifest.installed_bytes,
+                    manifest.required_files.iter().map(|f| f.bytes).sum::<u64>()
+                );
+            }
+        }
     }
 
     #[test]

@@ -386,7 +386,7 @@ jobs:
           cuda: "13.0.0"
           method: "network"
           sub-packages: '["nvcc", "cudart", "cudart-dev", "documentation"]'
-          non-cuda-sub-packages: '["libcublas", "libcublas-dev"]'
+          non-cuda-sub-packages: '["libcublas", "libcublas-dev", "libcurand"]'
 
       - name: Fetch cuDNN 9 and ONNX Runtime CUDA 13 redistributables
         run: |

@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "id": "sherpa-cuda",
+  "label": "ONNX NVIDIA CUDA runtime (Fluid Speech)",
+  "version": "0.2.7-sherpa-cuda13",
+  "backend": "cuda",
+  "platform": "linux",
+  "arch": "x86_64",
+  "protocolVersion": 1,
+  "supportedDevices": [
+    "NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)"
+  ],
+  "minDriverVersion": "580.00",
+  "minAppVersion": "0.2.7",
+  "maxAppVersion": null,
+  "downloadUrl": "https://github.com/codyrowland/yap/releases/download/runtimes-v1/yap-gpu-worker-sherpa-cuda-linux-x64.zip",
+  "downloadBytes": 1218900975,
+  "installedBytes": 1918022233,
+  "sha256": "b93436abb62970067c5432706afb7afeb9a8c984417a6869345d47935154de3f",
+  "executable": "yap-gpu-worker",
+  "requiredFiles": [
+    {
+      "name": "yap-gpu-worker",
+      "bytes": 1051928,
+      "sha256": "32bd8db8114686e1e62960e1715c554cfb8b176a59920f044ff7c7e3206f4188",
+      "signer": null
+    },
+    {
+      "name": "libsherpa-onnx-c-api.so",
+      "bytes": 7302528,
+      "sha256": "cfd9fb86424264ee571cf2ad9d27e985e769cc26848d7cb06d48779729db4ba5",
+      "signer": null
+    },
+    {
+      "name": "libonnxruntime.so",
+      "bytes": 27668560,
+      "sha256": "c439a1812a3b0c703f9a31f926a73d538cc49828d33dc70cc9e307d4bbd99247",
+      "signer": "Microsoft Corporation"
+    },
+    {
+      "name": "libonnxruntime_providers_shared.so",
+      "bytes": 14632,
+      "sha256": "c6a12593396095f5670160e284c35d1700b7708cf3037b7042e2a5200ccae772",
+      "signer": "Microsoft Corporation"
+    },
+    {
+      "name": "libonnxruntime_providers_cuda.so",
+      "bytes": 279766824,
+      "sha256": "ea130388ae67b40e1bacd1917a7aaf9254a8278a3ce7e08bbb0dcd0d3b004794",
+      "signer": "Microsoft Corporation"
+    },
+    {
+      "name": "libcudnn.so.9",
+      "bytes": 137432,
+      "sha256": "9423309c400bd97408beaf3917547ad2cc6c45b3475bb933d570399e30b74221",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_adv.so.9",
+      "bytes": 92394473,
+      "sha256": "985f7d0f8389f915669709542157a20e45282083fc8be0c1e9dfca443d946cb6",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_cnn.so.9",
+      "bytes": 4206193,
+      "sha256": "9a2ef048c0c9c848904532b622f5e257fc3730a285693732b9e814b6e037fd48",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_engines_precompiled.so.9",
+      "bytes": 262171489,
+      "sha256": "509c578b346fe801ea8b2acca8c4f6007dd34da0f8aa587f60ac71db309c4850",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_engines_runtime_compiled.so.9",
+      "bytes": 41981033,
+      "sha256": "18d4fdfcafb9ec343282981579fd61788dbe9e4ae795ece52d2f6aebbe7991f4",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_engines_tensor_ir.so.9",
+      "bytes": 178279129,
+      "sha256": "318594f8904b6fbc3adf75978eca361156e7b3d0b35012dff998c6c1870b78f1",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_ext.so.9",
+      "bytes": 10494897,
+      "sha256": "359e03858f830c9dc173081e6df2987c663e91a2a36f207f93ca6df5d46767ac",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_graph.so.9",
+      "bytes": 149127897,
+      "sha256": "113802864f73c4e6c3399fe10ed54f573e64084506759d612e3add29ee7d2d4b",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_heuristic.so.9",
+      "bytes": 98573041,
+      "sha256": "26014be39e9003a2ef506c979bd49b4a64f918b087b2c0b9277aacd1e6e4fa4c",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudnn_ops.so.9",
+      "bytes": 35663697,
+      "sha256": "2eb1c374805c5d1b8c0675a92ef1e1e7a20efd2e12ed5361a976c8cbed326dba",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcublas.so.13",
+      "bytes": 54177976,
+      "sha256": "25cde432108543626df85d887c730bf2cab96803ca16f9654e4abc8d2b45833e",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcublasLt.so.13",
+      "bytes": 541607888,
+      "sha256": "1489aeb75d55ee55782798343ac66f57771d561cc1fe1e0491568deefa0e6515",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcurand.so.10",
+      "bytes": 132698328,
+      "sha256": "b53732a66b302b11926e00f762e2c2ba67058347ff93cf4ae709de45e93e06da",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "libcudart.so.13",
+      "bytes": 704288,
+      "sha256": "6876f4841bdbe30b187dcf8d7a7d2d6579bf12a36eeb430c7b28484ccdeed89a",
+      "signer": "NVIDIA Corporation"
+    }
+  ],
+  "signing": {
+    "workerSigner": "Yap release build (SHA-256 verified)",
+    "thirdPartySigner": "NVIDIA Corporation",
+    "licenseFile": "NVIDIA-CUDA-LICENSE.txt",
+    "redistributionNote": "Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker."
+  }
+}

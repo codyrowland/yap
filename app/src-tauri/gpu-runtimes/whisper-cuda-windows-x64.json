@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "whisper-cuda",
+  "label": "Whisper NVIDIA CUDA runtime",
+  "version": "0.2.7-cuda13.0",
+  "backend": "cuda",
+  "platform": "windows",
+  "arch": "x86_64",
+  "protocolVersion": 1,
+  "supportedDevices": [
+    "NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)"
+  ],
+  "minDriverVersion": "580.00",
+  "minAppVersion": "0.2.7",
+  "maxAppVersion": null,
+  "downloadUrl": "https://github.com/codyrowland/yap/releases/download/runtimes-v1/yap-gpu-worker-whisper-cuda-windows-x64.zip",
+  "downloadBytes": 473636402,
+  "installedBytes": 611312608,
+  "sha256": "9cad0a25d8088f553c62b99a538deff190775bb83c97d1516fad2b6493fdf34f",
+  "executable": "yap-gpu-worker.exe",
+  "requiredFiles": [
+    {
+      "name": "yap-gpu-worker.exe",
+      "bytes": 83127552,
+      "sha256": "bb8a79482a956edf4349b1959bf946ce34d8ace8580af1bffc92d79e3ac1686a",
+      "signer": "Yap (Azure Artifact Signing)"
+    },
+    {
+      "name": "cublas64_13.dll",
+      "bytes": 50288240,
+      "sha256": "5d083083cdd613577496791dd96d00fe3a78c955684b53ca46a8ffa3e0b1e170",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cublasLt64_13.dll",
+      "bytes": 477896816,
+      "sha256": "e1c26671801ecd435baf97c6e9cfe28196cf55005c2039356b48030b09ce5dd5",
+      "signer": "NVIDIA Corporation"
+    }
+  ],
+  "signing": {
+    "workerSigner": "Yap (Azure Artifact Signing)",
+    "thirdPartySigner": "NVIDIA Corporation",
+    "licenseFile": "NVIDIA-CUDA-LICENSE.txt",
+    "redistributionNote": "Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A."
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "whisper-vulkan",
+  "label": "Whisper Vulkan GPU runtime",
+  "version": "0.2.7-vulkan",
+  "backend": "vulkan",
+  "platform": "linux",
+  "arch": "x86_64",
+  "protocolVersion": 1,
+  "supportedDevices": [
+    "AMD, Intel, and NVIDIA GPUs with Vulkan 1.2+ drivers"
+  ],
+  "minDriverVersion": "",
+  "minAppVersion": "0.2.7",
+  "maxAppVersion": null,
+  "downloadUrl": "https://github.com/codyrowland/yap/releases/download/runtimes-v1/yap-gpu-worker-whisper-vulkan-linux-x64.zip",
+  "downloadBytes": 12128226,
+  "installedBytes": 40654832,
+  "sha256": "ca1569a42ecfedc63c04b49655bad2956f77ec6cef734340f1a2d8a039ae09af",
+  "executable": "yap-gpu-worker",
+  "requiredFiles": [
+    {
+      "name": "yap-gpu-worker",
+      "bytes": 40654832,
+      "sha256": "20dea88a7a2551e7dc790e87997d950ebdc00915fdd07bf1259e1075078852b8",
+      "signer": null
+    }
+  ],
+  "signing": {
+    "workerSigner": "Yap release build (SHA-256 verified)",
+    "thirdPartySigner": null,
+    "licenseFile": null,
+    "redistributionNote": "Uses the system Vulkan loader (libvulkan.so.1) provided by your GPU driver."
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "whisper-vulkan",
+  "label": "Whisper Vulkan GPU runtime",
+  "version": "0.2.7-vulkan",
+  "backend": "vulkan",
+  "platform": "windows",
+  "arch": "x86_64",
+  "protocolVersion": 1,
+  "supportedDevices": [
+    "AMD, Intel, and NVIDIA GPUs with Vulkan 1.2+ drivers"
+  ],
+  "minDriverVersion": "",
+  "minAppVersion": "0.2.7",
+  "maxAppVersion": null,
+  "downloadUrl": "https://github.com/codyrowland/yap/releases/download/runtimes-v1/yap-gpu-worker-whisper-vulkan-windows-x64.zip",
+  "downloadBytes": 17182758,
+  "installedBytes": 57091328,
+  "sha256": "ff34b6cf6b15444211e91c9ddf6a6a26231e06c0f6c33c5b691a0cd7c8687d05",
+  "executable": "yap-gpu-worker.exe",
+  "requiredFiles": [
+    {
+      "name": "yap-gpu-worker.exe",
+      "bytes": 57091328,
+      "sha256": "7a6784fdc4714886143ba4693ae4307f2c7cf1781886b80a274172cbdb99719a",
+      "signer": "Yap (Azure Artifact Signing)"
+    }
+  ],
+  "signing": {
+    "workerSigner": "Yap (Azure Artifact Signing)",
+    "thirdPartySigner": null,
+    "licenseFile": null,
+    "redistributionNote": "Uses the system Vulkan loader (vulkan-1.dll) provided by your GPU driver."
+  }
+}

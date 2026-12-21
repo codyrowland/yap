@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "id": "sherpa-cuda",
+  "label": "ONNX NVIDIA CUDA runtime (Fluid Speech)",
+  "version": "0.2.7-sherpa-cuda13.0",
+  "backend": "cuda",
+  "platform": "windows",
+  "arch": "x86_64",
+  "protocolVersion": 1,
+  "supportedDevices": [
+    "NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)"
+  ],
+  "minDriverVersion": "580.00",
+  "minAppVersion": "0.2.7",
+  "maxAppVersion": null,
+  "downloadUrl": "https://github.com/codyrowland/yap/releases/download/runtimes-v1/yap-gpu-worker-sherpa-cuda-windows-x64.zip",
+  "downloadBytes": 1045802711,
+  "installedBytes": 1422048016,
+  "sha256": "b6a1e9f80ddd1340a71e6e7f5fef85d540d6b28cc28c0fb6043cdb4e30f09e73",
+  "executable": "yap-gpu-worker.exe",
+  "requiredFiles": [
+    {
+      "name": "yap-gpu-worker.exe",
+      "bytes": 656640,
+      "sha256": "c733e7ffd867dd98216330dc009b46d27bea2dbe0d9563c7763dbd7020c32495",
+      "signer": "Yap (Azure Artifact Signing)"
+    },
+    {
+      "name": "sherpa-onnx-c-api.dll",
+      "bytes": 5289728,
+      "sha256": "5d4d2dbbffe57f2de9ff37cc2cb32b256c5c651f9eca5cfe87b1bf4da87003ea",
+      "signer": "Yap (Azure Artifact Signing)"
+    },
+    {
+      "name": "onnxruntime.dll",
+      "bytes": 16283488,
+      "sha256": "acea7dcd8cc2bc51806382bd5bdeed5dd1bddfdcee38f4e6d67a6823b1980604",
+      "signer": "Microsoft Corporation"
+    },
+    {
+      "name": "onnxruntime_providers_shared.dll",
+      "bytes": 21816,
+      "sha256": "6b980b6c52f9849a20953d70a2ae5c09d9c7365be151cab9f55b38fc41e7f296",
+      "signer": "Microsoft Corporation"
+    },
+    {
+      "name": "onnxruntime_providers_cuda.dll",
+      "bytes": 267632952,
+      "sha256": "26bce13391d2178c4fbb1ffeca6e828594ad1c1393c89f2a934bc977b0d1b5b7",
+      "signer": "Microsoft Corporation"
+    },
+    {
+      "name": "cublas64_13.dll",
+      "bytes": 50288240,
+      "sha256": "5d083083cdd613577496791dd96d00fe3a78c955684b53ca46a8ffa3e0b1e170",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cublasLt64_13.dll",
+      "bytes": 477896816,
+      "sha256": "e1c26671801ecd435baf97c6e9cfe28196cf55005c2039356b48030b09ce5dd5",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_adv64_9.dll",
+      "bytes": 89197168,
+      "sha256": "a944375b8fcc683f40024c3d8607d3583e01f2efed3b49294dd69d337628238b",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_cnn64_9.dll",
+      "bytes": 1462384,
+      "sha256": "59ea2320668de5903d9c7649b80fc0e5171da3c9ca4a15f2c6d95824f55e4561",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_engines_precompiled64_9.dll",
+      "bytes": 220987504,
+      "sha256": "8251b559404daaf0dff2d03834069c528325c297ce697d1447899bd7196dae43",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_engines_runtime_compiled64_9.dll",
+      "bytes": 35322992,
+      "sha256": "490c3d017f176b63b1e8286281085dd49fb5ff5c92677f838caec59c6a5ae03e",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_engines_tensor_ir64_9.dll",
+      "bytes": 156784,
+      "sha256": "03c2bc97bcc89e6a313c6383d8b253fb3a8eea3aba51b73e70174dc6ce15c7a8",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_ext64_9.dll",
+      "bytes": 130672,
+      "sha256": "1d84c7495fd3e698fd27a10c2ba741ca6063d2f3a7ace201c131a2ee2e2d89a8",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_graph64_9.dll",
+      "bytes": 126057584,
+      "sha256": "7137a840d3c699b044ac2cf9e2842e8c7bde538b78d4b55b95cbcde81cac934e",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_heuristic64_9.dll",
+      "bytes": 97306224,
+      "sha256": "0a89d20332dd317298f3a0d17e8c35b67f987ac02fe578e85c6066c0fd1aa7b3",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn_ops64_9.dll",
+      "bytes": 33081968,
+      "sha256": "460f5c5d2d00d25eb25c381cb43da4aa6870c76b454de3a5413b65fbd394be78",
+      "signer": "NVIDIA Corporation"
+    },
+    {
+      "name": "cudnn64_9.dll",
+      "bytes": 275056,
+      "sha256": "c93a4c275f9dde5dbdae66b37e43f89efcd4da6371d3377c4435e4cd24728a21",
+      "signer": "NVIDIA Corporation"
+    }
+  ],
+  "signing": {
+    "workerSigner": "Yap (Azure Artifact Signing)",
+    "thirdPartySigner": "NVIDIA Corporation",
+    "licenseFile": "NVIDIA-CUDA-LICENSE.txt",
+    "redistributionNote": "Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker."
+  }
+}
