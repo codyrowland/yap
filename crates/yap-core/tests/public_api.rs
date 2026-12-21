@@ -26,6 +26,7 @@ fn local_paths_select_the_correct_provider_without_loading_weights() {
             models::Family::Parakeet
             | models::Family::FluidVoice
             | models::Family::Cohere
+            | models::Family::Qwen3Asr
             | models::Family::Moonshine => LocalEngine::SherpaOffline,
         };
         assert_eq!(engine, expected);

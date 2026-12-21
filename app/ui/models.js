@@ -6,6 +6,7 @@ window.Models = (() => {
     parakeet: 'Parakeet',
     fluidvoice: 'Fluid Speech',
     cohere: 'Cohere Transcribe',
+    qwen3asr: 'Qwen3-ASR',
     whisper: 'Whisper',
     moonshine: 'Moonshine',
     nemotron: 'Nemotron',

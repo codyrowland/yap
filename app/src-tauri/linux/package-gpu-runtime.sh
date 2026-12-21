@@ -308,7 +308,7 @@ if [[ "$BACKEND" == "sherpa-cuda" ]]; then
     '{
       schemaVersion: 1,
       id: $id,
-      label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere)",
+      label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere / Qwen3-ASR)",
       version: $version,
       backend: "cuda",
       platform: "linux",

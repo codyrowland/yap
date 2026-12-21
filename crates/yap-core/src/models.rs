@@ -31,6 +31,8 @@ pub enum Family {
     FluidVoice,
     /// Cohere Labs Cohere Transcribe, offline Conformer encoder-decoder.
     Cohere,
+    /// Alibaba Qwen3-ASR, offline audio-encoder + Qwen3 LLM decoder.
+    Qwen3Asr,
     /// Useful Sensors Moonshine v2, offline encoder + merged decoder.
     Moonshine,
     /// NVIDIA Nemotron streaming transducer: decodes while you speak.
@@ -52,6 +54,7 @@ impl Family {
             Family::Parakeet => "Parakeet",
             Family::FluidVoice => "Fluid Speech",
             Family::Cohere => "Cohere Transcribe",
+            Family::Qwen3Asr => "Qwen3-ASR",
             Family::Moonshine => "Moonshine",
             Family::Nemotron => "Nemotron",
         }
@@ -266,6 +269,52 @@ const COHERE_V2_FP_VARIANT: &[VariantFile] = &[
     VariantFile::named("cohere-decoder.onnx"),
     VariantFile::named("tokens.txt"),
 ];
+const QWEN3_ASR_FILES: &[&str] = &[
+    "conv_frontend.onnx",
+    "encoder.int8.onnx",
+    "decoder.int8.onnx",
+    "decoder.q8a4g4.onnx.data",
+    "tokenizer/merges.txt",
+    "tokenizer/tokenizer_config.json",
+    "tokenizer/vocab.json",
+];
+const QWEN3_ASR_1_7B_VARIANT: &[VariantFile] = &[
+    VariantFile::pinned(
+        "conv_frontend.onnx",
+        48_080_441,
+        "fa894a4ba53da6a4238f2a6ca0b09362e505d39cecbd646051b033e2e8d7e2fb",
+    ),
+    VariantFile::pinned(
+        "encoder.int8.onnx",
+        314_222_162,
+        "436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469",
+    ),
+    VariantFile::pinned(
+        "decoder.int8.onnx",
+        894_226,
+        "3fe2fa1e02234e073802f1518dcdee52f7de71da5760aec1bedba0871b5ab385",
+    ),
+    VariantFile::external_weights(
+        "decoder.q8a4g4.onnx.data",
+        Some(1_939_988_480),
+        Some("67cc4a922100d65b77e87f0a41bf28b579cd2aa1a633625eeaa7b15c8c66ef6f"),
+    ),
+    VariantFile::pinned(
+        "tokenizer/merges.txt",
+        1_671_853,
+        "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+    ),
+    VariantFile::pinned(
+        "tokenizer/tokenizer_config.json",
+        12_487,
+        "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+    ),
+    VariantFile::pinned(
+        "tokenizer/vocab.json",
+        2_776_833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    ),
+];
 const MOONSHINE_FILES: &[&str] = &[
     "encoder_model.ort",
     "decoder_model_merged.ort",
@@ -284,6 +333,7 @@ pub fn required_files(family: Family) -> &'static [&'static str] {
         Family::Parakeet | Family::Nemotron => TRANSDUCER_FILES,
         Family::FluidVoice => FLUID_SPEECH_PRO_FILES,
         Family::Cohere => COHERE_V1_FILES,
+        Family::Qwen3Asr => QWEN3_ASR_FILES,
         Family::Moonshine => MOONSHINE_FILES,
     }
 }
@@ -304,7 +354,7 @@ pub fn has_external_weights(model: &Model) -> bool {
 /// Default recommended on-device model for new installs (CPU-first, fast, high accuracy).
 pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
 
-pub const MODELS: [Model; 17] = [
+pub const MODELS: [Model; 18] = [
     Model {
         id: "tiny",
         family: Family::Whisper,
@@ -466,6 +516,20 @@ pub const MODELS: [Model; 17] = [
         files: COHERE_V1_VARIANT,
     },
     Model {
+        id: "qwen3-asr-1.7b",
+        family: Family::Qwen3Asr,
+        precision: Precision::Int8,
+        source: DownloadSource::MultiFile {
+            base_url: "https://huggingface.co/mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10/resolve/f3a7b44c355ddfa4c2ecdd571e16a2bd7c127b24",
+        },
+        label: "1.7B (Q8)",
+        note: "30 languages & 22 dialects · auto-detects language · GPU-accelerated",
+        filename: "",
+        bytes: 2_307_646_482,
+        sha256: "",
+        files: QWEN3_ASR_1_7B_VARIANT,
+    },
+    Model {
         id: "moonshine-tiny-en",
         family: Family::Moonshine,
         precision: Precision::Int8,
@@ -546,7 +610,7 @@ pub fn accepts_language(model: &Model) -> bool {
 /// on CPU-only unsigned ops stay on CPU.
 pub fn supports_sherpa_cuda(model: &Model) -> bool {
     match model.family {
-        Family::FluidVoice => true,
+        Family::FluidVoice | Family::Qwen3Asr => true,
         Family::Parakeet | Family::Cohere => {
             matches!(model.precision, Precision::Fp16 | Precision::Fp32)
         }
@@ -708,6 +772,10 @@ pub fn download(
                 })?;
                 let file_url = format!("{base_url}/{}", file.name);
                 let target = staging.join(file.name);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| SpeechError::Io(error.to_string()))?;
+                }
                 download::fetch(
                     &file_url,
                     &target,

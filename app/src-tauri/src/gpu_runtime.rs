@@ -209,7 +209,7 @@ pub fn builtin_manifest_for_target(id: &str, os: &str, arch: &str) -> Option<Run
         (SHERPA_CUDA_ID, "windows", "x86_64") => Some(RuntimeManifest {
             schema_version: MANIFEST_SCHEMA_VERSION,
             id: SHERPA_CUDA_ID.to_owned(),
-            label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere)".to_owned(),
+            label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere / Qwen3-ASR)".to_owned(),
             version: format!("{APP_VERSION}-sherpa-cuda13"),
             backend: "cuda".to_owned(),
             platform: "windows".to_owned(),
@@ -239,7 +239,7 @@ pub fn builtin_manifest_for_target(id: &str, os: &str, arch: &str) -> Option<Run
         (SHERPA_CUDA_ID, "linux", "x86_64") => Some(RuntimeManifest {
             schema_version: MANIFEST_SCHEMA_VERSION,
             id: SHERPA_CUDA_ID.to_owned(),
-            label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere)".to_owned(),
+            label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere / Qwen3-ASR)".to_owned(),
             version: format!("{APP_VERSION}-sherpa-cuda13"),
             backend: "cuda".to_owned(),
             platform: "linux".to_owned(),

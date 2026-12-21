@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sherpa_onnx::{
-    OfflineCohereTranscribeModelConfig, OfflineMoonshineModelConfig, OfflineRecognizer,
-    OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineRecognizer,
+    OfflineCohereTranscribeModelConfig, OfflineMoonshineModelConfig, OfflineQwen3ASRModelConfig,
+    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineRecognizer,
     OnlineRecognizerConfig, OnlineStream, OnlineTransducerModelConfig,
 };
 
@@ -77,7 +77,7 @@ pub fn compiled_providers() -> &'static [SherpaProvider] {
 /// - Dynamic INT8 `Parakeet` / `Cohere` / `Nemotron` and `Moonshine` stay on CPU.
 pub fn is_cuda_compatible(family: Family, layout: Option<TransducerLayout>) -> bool {
     match family {
-        Family::FluidVoice => true,
+        Family::FluidVoice | Family::Qwen3Asr => true,
         Family::Parakeet => matches!(layout, Some(TransducerLayout::FloatingPoint { .. })),
         Family::Cohere => matches!(layout, Some(TransducerLayout::FloatingPoint { .. })),
         Family::Whisper | Family::Moonshine | Family::Nemotron => false,
@@ -229,6 +229,42 @@ fn detect_fluid_layout(folder: &Path) -> Result<FluidLayout> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Qwen3Layout {
+    Int8,
+    FloatingPoint,
+}
+
+fn detect_qwen3_layout(folder: &Path) -> Result<Qwen3Layout> {
+    if !folder.join("conv_frontend.onnx").is_file() {
+        return Err(SpeechError::ModelNotFound(
+            "The Qwen3-ASR model is incomplete (conv_frontend.onnx is missing)".to_owned(),
+        ));
+    }
+    let tokenizer_dir = folder.join("tokenizer");
+    for required in ["vocab.json", "merges.txt", "tokenizer_config.json"] {
+        if !tokenizer_dir.join(required).is_file() {
+            return Err(SpeechError::ModelNotFound(format!(
+                "The Qwen3-ASR model is incomplete (tokenizer/{required} is missing)"
+            )));
+        }
+    }
+    if folder.join("encoder.onnx").is_file() && folder.join("decoder.onnx").is_file() {
+        return Ok(Qwen3Layout::FloatingPoint);
+    }
+    if folder.join("encoder.int8.onnx").is_file() && folder.join("decoder.int8.onnx").is_file() {
+        return Ok(Qwen3Layout::Int8);
+    }
+    let missing = if !folder.join("encoder.int8.onnx").is_file() {
+        "encoder.int8.onnx"
+    } else {
+        "decoder.int8.onnx"
+    };
+    Err(SpeechError::ModelNotFound(format!(
+        "The Qwen3-ASR model is incomplete ({missing} is missing)"
+    )))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CohereLayout {
     V1Int8,
     V2Int8,
@@ -309,7 +345,7 @@ impl OfflineSherpa {
         acceleration: Acceleration,
     ) -> Result<Self> {
         let mut config = OfflineRecognizerConfig::default();
-        let mut tokens_name = "tokens.txt";
+        let mut tokens_name: Option<&str> = Some("tokens.txt");
         let mut cohere_language = None;
         let layout = match family {
             Family::Parakeet => {
@@ -349,7 +385,7 @@ impl OfflineSherpa {
                     joiner: file(folder, joiner),
                 };
                 config.model_config.model_type = Some("nemo_transducer".to_owned());
-                tokens_name = "vocab.txt";
+                tokens_name = Some("vocab.txt");
                 Some(TransducerLayout::Int8)
             }
             Family::Cohere => {
@@ -384,6 +420,33 @@ impl OfflineSherpa {
                 cohere_language = Some(lang);
                 Some(transducer_layout)
             }
+            Family::Qwen3Asr => {
+                let (encoder, decoder, transducer_layout) = match detect_qwen3_layout(folder)? {
+                    Qwen3Layout::Int8 => (
+                        "encoder.int8.onnx",
+                        "decoder.int8.onnx",
+                        TransducerLayout::Int8,
+                    ),
+                    Qwen3Layout::FloatingPoint => (
+                        "encoder.onnx",
+                        "decoder.onnx",
+                        TransducerLayout::FloatingPoint {
+                            external_weights: false,
+                        },
+                    ),
+                };
+                config.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
+                    conv_frontend: file(folder, "conv_frontend.onnx"),
+                    encoder: file(folder, encoder),
+                    decoder: file(folder, decoder),
+                    tokenizer: file(folder, "tokenizer"),
+                    max_total_len: 1024,
+                    max_new_tokens: 256,
+                    ..Default::default()
+                };
+                tokens_name = None;
+                Some(transducer_layout)
+            }
             Family::Moonshine => {
                 check_folder(family, folder)?;
                 config.model_config.moonshine = OfflineMoonshineModelConfig {
@@ -401,7 +464,10 @@ impl OfflineSherpa {
             }
         };
         let (provider, note) = resolve_provider(family, layout, acceleration, compiled_providers());
-        config.model_config.tokens = file(folder, tokens_name);
+        config.model_config.tokens = match tokens_name {
+            Some(name) => file(folder, name),
+            None => Some(String::new()),
+        };
         config.model_config.num_threads = threads();
         config.model_config.provider = Some(provider.as_str().to_owned());
         config.decoding_method = Some("greedy_search".to_owned());
@@ -655,6 +721,17 @@ mod tests {
             StreamingSherpa::load("n".into(), folder, None, Acceleration::Cpu),
             Err(SpeechError::ModelNotFound(_))
         ));
+        let error = OfflineSherpa::load(
+            Family::Qwen3Asr,
+            "q".into(),
+            folder,
+            None,
+            Acceleration::Cpu,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(error, SpeechError::ModelNotFound(_)));
+        assert!(error.to_string().contains("conv_frontend.onnx"), "{error}");
     }
 
     #[test]
@@ -691,15 +768,17 @@ mod tests {
 
     #[test]
     fn provider_resolution_only_selects_matching_runtimes_and_rejects_int8_on_cuda() {
-        // Fluid Speech Pro uses MatMulNBits + FP Conv/LSTM and accelerates on CUDA.
-        let (provider, note) = resolve_provider(
-            Family::FluidVoice,
-            Some(TransducerLayout::Int8),
-            Acceleration::Gpu,
-            &[SherpaProvider::Cpu, SherpaProvider::Cuda],
-        );
-        assert_eq!(provider, SherpaProvider::Cuda);
-        assert!(note.is_none());
+        // Fluid Speech Pro and Qwen3-ASR use MatMulNBits and accelerate on CUDA.
+        for family in [Family::FluidVoice, Family::Qwen3Asr] {
+            let (provider, note) = resolve_provider(
+                family,
+                Some(TransducerLayout::Int8),
+                Acceleration::Gpu,
+                &[SherpaProvider::Cpu, SherpaProvider::Cuda],
+            );
+            assert_eq!(provider, SherpaProvider::Cuda);
+            assert!(note.is_none());
+        }
 
         // Dynamic INT8 Cohere stays on CPU even when CUDA is available.
         let (provider, _) = resolve_provider(
