@@ -71,6 +71,15 @@ jobs:
         run: |
           "SHERPA_ONNX_LIB_DIR=$env:RUNNER_TEMP\sherpa-onnx-install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Stage sherpa-onnx runtime libraries
+        # sherpa-onnx-sys only copies these when its build script runs, which it
+        # does not when rust-cache restores it. The bundle needs them either way.
+        run: |
+          New-Item -ItemType Directory -Force app/src-tauri/target/release | Out-Null
+          foreach ($name in 'sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll') {
+            Copy-Item "$env:RUNNER_TEMP\sherpa-onnx-install\lib\$name" app/src-tauri/target/release -ErrorAction Stop
+          }
+
       - name: Build application
         working-directory: app/src-tauri
         env:
@@ -254,6 +263,12 @@ jobs:
       - name: Export sherpa-onnx lib dir
         run: echo "SHERPA_ONNX_LIB_DIR=$RUNNER_TEMP/sherpa-onnx-install/lib" >> "$GITHUB_ENV"
 
+      - name: Stage sherpa-onnx runtime libraries
+        # See the Windows job: a restored Rust cache does not include these.
+        run: |
+          mkdir -p app/src-tauri/target/release
+          cp -L "$RUNNER_TEMP"/sherpa-onnx-install/lib/{libsherpa-onnx-c-api,libonnxruntime}.dylib app/src-tauri/target/release/
+
       - name: Build, sign, and notarize
         working-directory: app/src-tauri
         run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked ${{ matrix.cargo-features }}
@@ -356,6 +371,12 @@ jobs:
 
       - name: Export sherpa-onnx lib dir
         run: echo "SHERPA_ONNX_LIB_DIR=$RUNNER_TEMP/sherpa-onnx-install/lib" >> "$GITHUB_ENV"
+
+      - name: Stage sherpa-onnx runtime libraries
+        # See the Windows job: a restored Rust cache does not include these.
+        run: |
+          mkdir -p app/src-tauri/target/release
+          cp -L "$RUNNER_TEMP"/sherpa-onnx-install/lib/{libsherpa-onnx-c-api,libonnxruntime}.so app/src-tauri/target/release/
 
       - name: Build and sign AppImage
         working-directory: app/src-tauri
