@@ -70,11 +70,19 @@ if ($needsCuda) {
 
     $cublasDll = Join-Path $cudaBin "cublas64_$cudaMajor.dll"
     $cublasLtDll = Join-Path $cudaBin "cublasLt64_$cudaMajor.dll"
-    $cudaLicense = Join-Path $env:CUDA_PATH 'LICENSE'
-    foreach ($requiredPath in $cublasDll, $cublasLtDll, $cudaLicense) {
+    $cudaLicenseCandidates = @(
+        (Join-Path $env:CUDA_PATH 'LICENSE'),
+        (Join-Path $env:CUDA_PATH 'EULA.txt'),
+        (Join-Path $env:CUDA_PATH 'doc\EULA.txt')
+    )
+    $cudaLicense = $cudaLicenseCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    foreach ($requiredPath in $cublasDll, $cublasLtDll) {
         if (-not (Test-Path -LiteralPath $requiredPath)) {
             throw "Required CUDA Toolkit file missing: $requiredPath"
         }
+    }
+    if (-not $cudaLicense) {
+        throw "Required CUDA Toolkit license file (LICENSE / EULA.txt) missing under $env:CUDA_PATH"
     }
 } elseif (-not $SkipBuild) {
     if (-not $env:VULKAN_SDK -or -not (Test-Path -LiteralPath $env:VULKAN_SDK)) {
@@ -182,6 +190,11 @@ if ($dumpbin) {
         }
         if ($imports | Where-Object { $_ -match 'vulkan' }) {
             throw 'Isolation violation: sherpa-cuda worker must not import Vulkan libraries'
+        }
+        $ortCudaDll = $ortDlls | Where-Object { (Split-Path -Leaf $_) -ieq 'onnxruntime_providers_cuda.dll' } | Select-Object -First 1
+        $ortCudaImports = & $dumpbin /dependents $ortCudaDll | Select-String '\.dll' | ForEach-Object { $_.Line.Trim() }
+        if (-not ($ortCudaImports | Where-Object { $_ -ieq "cublas64_$cudaMajor.dll" })) {
+            throw "CUDA major mismatch: expected onnxruntime_providers_cuda.dll to import cublas64_$cudaMajor.dll (found: $($ortCudaImports -join ', '))"
         }
     } else {
         if ($imports | Where-Object { $_ -match 'onnxruntime|sherpa-onnx' }) {

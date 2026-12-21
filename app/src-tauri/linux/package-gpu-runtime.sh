@@ -118,10 +118,16 @@ if [[ "$NEEDS_CUDA" -eq 1 ]]; then
 
   CUBLAS_SO="$(readlink -f "$CUDA_LIB_DIR/libcublas.so.$CUDA_MAJOR")"
   CUBLAS_LT_SO="$(readlink -f "$CUDA_LIB_DIR/libcublasLt.so.$CUDA_MAJOR")"
-  CUDA_LICENSE="$CUDA_ROOT/LICENSE"
+  CUDA_LICENSE=""
+  for lic in "$CUDA_ROOT/LICENSE" "$CUDA_ROOT/EULA.txt" "$CUDA_ROOT/doc/EULA.txt" /usr/share/doc/cuda-documentation-*/copyright /usr/share/doc/cuda-cudart-*/copyright; do
+    if [[ -f "$lic" ]]; then
+      CUDA_LICENSE="$lic"
+      break
+    fi
+  done
   for req in "$CUBLAS_SO" "$CUBLAS_LT_SO" "$CUDA_LICENSE"; do
-    if [[ ! -f "$req" ]]; then
-      echo "Required CUDA Toolkit file missing: $req" >&2
+    if [[ -z "$req" || ! -f "$req" ]]; then
+      echo "Required CUDA Toolkit file missing: ${req:-CUDA LICENSE/EULA}" >&2
       exit 1
     fi
   done
@@ -179,6 +185,12 @@ if [[ "$BACKEND" == "sherpa-cuda" ]]; then
   fi
   if echo "$LDD_OUT" | grep -Eiq 'libvulkan'; then
     echo "Isolation violation: sherpa-cuda worker must not link Vulkan libraries" >&2
+    exit 1
+  fi
+  ORT_CUDA_LDD="$(LD_LIBRARY_PATH="$CUDA_LIB_DIR:$ORT_CUDA_DIR:$CUDNN_LIB_DIR:${LD_LIBRARY_PATH:-}" ldd "$ORT_CUDA_DIR/libonnxruntime_providers_cuda.so")"
+  if ! echo "$ORT_CUDA_LDD" | grep -q "libcublas\.so\.$CUDA_MAJOR"; then
+    echo "CUDA major mismatch: expected libonnxruntime_providers_cuda.so to link libcublas.so.$CUDA_MAJOR" >&2
+    echo "$ORT_CUDA_LDD" >&2
     exit 1
   fi
 else
@@ -251,8 +263,14 @@ if [[ "$BACKEND" == "sherpa-cuda" ]]; then
   cp "$(readlink -f "$SHERPA_LIB_DIR/libsherpa-onnx-c-api.so")" "$STAGING_DIR/libsherpa-onnx-c-api.so"
   add_required_file "libsherpa-onnx-c-api.so" ""
   for ort_so in libonnxruntime.so libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so; do
-    cp "$(readlink -f "$ORT_CUDA_DIR/$ort_so")" "$STAGING_DIR/$ort_so"
+    resolved_ort="$(readlink -f "$ORT_CUDA_DIR/$ort_so")"
+    cp "$resolved_ort" "$STAGING_DIR/$ort_so"
     add_required_file "$ort_so" "Microsoft Corporation"
+    soname="$(readelf -d "$resolved_ort" 2>/dev/null | sed -n 's/.*(SONAME).*\[//;s/\].*//p' | head -n 1 || true)"
+    if [[ -n "$soname" && "$soname" != "$ort_so" && ! -f "$STAGING_DIR/$soname" ]]; then
+      cp "$resolved_ort" "$STAGING_DIR/$soname"
+      add_required_file "$soname" "Microsoft Corporation"
+    fi
   done
   for cudnn_path in "$CUDNN_LIB_DIR"/libcudnn*.so.9; do
     cudnn_name="$(basename "$cudnn_path")"
