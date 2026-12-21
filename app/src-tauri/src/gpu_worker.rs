@@ -29,12 +29,19 @@ pub const WORKER_EXE: &str = "yap-gpu-worker";
 pub const WORKER_RUNTIME_SUBDIR: &str = "whisper-cuda";
 pub const WORKER_PATH_ENV: &str = "YAP_GPU_WORKER_PATH";
 
-/// Locates an optional verified GPU worker binary without failing if absent or
-/// damaged. Uses `YAP_GPU_WORKER_PATH` for local development or checks managed
-/// installations (`whisper-cuda`, then `whisper-vulkan`) under
+/// Locates an optional verified Whisper GPU worker binary without failing if
+/// absent or damaged. Uses `YAP_GPU_WORKER_PATH` for local development or
+/// checks managed installations (`whisper-cuda`, then `whisper-vulkan`) under
 /// `<app_data_dir>/runtimes/`.
 pub fn find_worker_binary(app_data_dir: &Path) -> Option<PathBuf> {
     crate::gpu_runtime::resolve_any_verified_worker_binary(app_data_dir)
+}
+
+/// Locates an optional verified Sherpa ONNX CUDA worker binary without failing
+/// if absent or damaged (`YAP_SHERPA_GPU_WORKER_PATH` or
+/// `<app_data_dir>/runtimes/sherpa-cuda/`).
+pub fn find_sherpa_worker_binary(app_data_dir: &Path) -> Option<PathBuf> {
+    crate::gpu_runtime::resolve_verified_sherpa_worker_binary(app_data_dir)
 }
 
 /// User-visible distinction between requested acceleration and actual execution.
@@ -697,8 +704,8 @@ pub struct WorkerSpeechProvider {
 }
 
 impl WorkerSpeechProvider {
-    /// Attempts to open a Whisper model through the GPU worker according to the
-    /// requested acceleration mode (`Auto` or `Gpu`).
+    /// Attempts to open a Whisper or GPU-capable Sherpa model through its GPU
+    /// worker according to the requested acceleration mode (`Auto` or `Gpu`).
     pub fn load(
         manager: Arc<WorkerManager>,
         config: &SpeechConfig,
@@ -707,7 +714,7 @@ impl WorkerSpeechProvider {
         cancelled: &AtomicBool,
     ) -> CoreResult<(Box<dyn SpeechProvider>, EngineCacheKey)> {
         let SpeechConfig::Local {
-            engine: LocalEngine::Whisper,
+            engine: engine @ (LocalEngine::Whisper | LocalEngine::SherpaOffline),
             model_id,
             artifact,
             acceleration,
@@ -715,7 +722,7 @@ impl WorkerSpeechProvider {
         } = config
         else {
             return Err(SpeechError::InvalidConfig(
-                "GPU worker only supports Whisper models".to_owned(),
+                "GPU worker only supports offline Whisper and Sherpa models".to_owned(),
             ));
         };
 
@@ -733,9 +740,14 @@ impl WorkerSpeechProvider {
             return Ok((provider, key));
         }
 
-        if !artifact.is_file() {
+        let artifact_present = match engine {
+            LocalEngine::Whisper => artifact.is_file(),
+            LocalEngine::SherpaOffline => artifact.is_dir(),
+            LocalEngine::SherpaStreaming => false,
+        };
+        if !artifact_present {
             return Err(SpeechError::ModelNotFound(
-                "Select an installed whisper.cpp model file".to_owned(),
+                "Select an installed on-device model".to_owned(),
             ));
         }
 

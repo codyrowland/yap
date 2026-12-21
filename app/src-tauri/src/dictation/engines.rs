@@ -11,15 +11,17 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
 use yap_app::credential_store::YapCredentials;
 use yap_app::gpu_worker::{
     AccelerationStatus, CpuLoader, EngineCacheKey, LocalEngineCache, ProcessGuard, SpawnedProcess,
-    WorkerConfig, WorkerHandshake, WorkerManager, WorkerSpeechProvider, find_worker_binary,
+    WorkerConfig, WorkerHandshake, WorkerManager, WorkerSpeechProvider, find_sherpa_worker_binary,
+    find_worker_binary,
 };
+use yap_app::models;
 use yap_app::settings::Settings;
 use yap_app::speech::{self, Acceleration, LocalEngine, SpeechConfig, SpeechProvider};
 
@@ -109,6 +111,8 @@ pub struct Engines {
     load: Loader,
     cache: LocalEngineCache,
     worker: Option<Arc<WorkerManager>>,
+    sherpa_worker: Option<Arc<WorkerManager>>,
+    active_sherpa_worker: AtomicBool,
 }
 
 impl Engines {
@@ -118,16 +122,27 @@ impl Engines {
             load,
             cache: LocalEngineCache::new(),
             worker: None,
+            sherpa_worker: None,
+            active_sherpa_worker: AtomicBool::new(false),
         }
     }
 
     pub fn system(app_data_dir: PathBuf) -> Self {
         let log_path = app_data_dir.join("gpu-worker.log");
-        let data_for_resolver = app_data_dir;
+        let sherpa_log_path = app_data_dir.join("sherpa-gpu-worker.log");
+        let data_for_whisper = app_data_dir.clone();
+        let data_for_sherpa = app_data_dir;
         let manager = Arc::new(WorkerManager::new(
-            Arc::new(move || find_worker_binary(&data_for_resolver)),
+            Arc::new(move || find_worker_binary(&data_for_whisper)),
             Arc::new(move |binary, runtime_dir| {
                 spawn_helper_worker(binary, runtime_dir, &log_path)
+            }),
+            WorkerConfig::default(),
+        ));
+        let sherpa_manager = Arc::new(WorkerManager::new(
+            Arc::new(move || find_sherpa_worker_binary(&data_for_sherpa)),
+            Arc::new(move |binary, runtime_dir| {
+                spawn_helper_worker(binary, runtime_dir, &sherpa_log_path)
             }),
             WorkerConfig::default(),
         ));
@@ -138,11 +153,18 @@ impl Engines {
             }),
             cache: LocalEngineCache::new(),
             worker: Some(manager),
+            sherpa_worker: Some(sherpa_manager),
+            active_sherpa_worker: AtomicBool::new(false),
         }
     }
 
     pub fn acceleration_status(&self) -> AccelerationStatus {
-        self.worker.as_ref().map_or_else(
+        let active = if self.active_sherpa_worker.load(Ordering::Relaxed) {
+            self.sherpa_worker.as_ref().or(self.worker.as_ref())
+        } else {
+            self.worker.as_ref()
+        };
+        active.map_or_else(
             || AccelerationStatus::cpu(Acceleration::Cpu, false, None),
             |manager| manager.status(),
         )
@@ -162,6 +184,10 @@ impl Engines {
                     acceleration,
                     ..
                 } if *acceleration != Acceleration::Cpu => {
+                    self.active_sherpa_worker.store(false, Ordering::Relaxed);
+                    if let Some(sherpa) = &self.sherpa_worker {
+                        sherpa.stop();
+                    }
                     // Platforms with a built-in system GPU backend (such as
                     // Apple Silicon macOS with `whisper-metal`) run directly
                     // in-process with automatic CPU fallback and native log
@@ -170,7 +196,7 @@ impl Engines {
                         yap_core::speech::compiled_whisper_gpu_backend()
                     {
                         let loaded = speech::load_local_config(speech, language).or_else(|err| {
-                            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                            if cancelled.load(Ordering::Relaxed) {
                                 return Err(err);
                             }
                             let cpu_config = SpeechConfig::local_with_acceleration(
@@ -235,9 +261,36 @@ impl Engines {
                     .map_err(|error| error.to_string())?;
                     return Ok((key, provider));
                 }
-                SpeechConfig::Local { acceleration, .. } => {
-                    if *acceleration == Acceleration::Cpu {
+                SpeechConfig::Local {
+                    engine: LocalEngine::SherpaOffline,
+                    artifact,
+                    acceleration,
+                    ..
+                } if *acceleration != Acceleration::Cpu
+                    && models::for_path(artifact).is_some_and(models::supports_sherpa_cuda) =>
+                {
+                    if let Some(sherpa_manager) = &self.sherpa_worker {
+                        self.active_sherpa_worker.store(true, Ordering::Relaxed);
                         manager.stop();
+                        let cpu_loader: CpuLoader = Arc::new(|cpu_config, lang| {
+                            speech::load_local_config(cpu_config, lang)
+                        });
+                        let (provider, key) = WorkerSpeechProvider::load(
+                            Arc::clone(sherpa_manager),
+                            speech,
+                            language,
+                            cpu_loader,
+                            cancelled,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        return Ok((key, provider));
+                    }
+                }
+                SpeechConfig::Local { acceleration, .. } => {
+                    self.active_sherpa_worker.store(false, Ordering::Relaxed);
+                    manager.stop();
+                    if let Some(sherpa) = &self.sherpa_worker {
+                        sherpa.stop();
                     }
                     let provider = (self.load)(speech, language, None)?;
                     let exec = provider.execution_info();
@@ -299,19 +352,28 @@ impl Engines {
         }
     }
 
-    /// Frees the cached on-device model and stops any GPU worker.
+    /// Frees the cached on-device model and stops any GPU workers.
     pub fn unload(&self) {
         self.cache.unload();
         if let Some(manager) = &self.worker {
             manager.stop();
         }
+        if let Some(sherpa) = &self.sherpa_worker {
+            sherpa.stop();
+        }
     }
 
-    /// Stops an idle GPU worker to release VRAM while Yap is unused.
+    /// Stops any idle GPU worker to release VRAM while Yap is unused.
     pub fn reap_idle_worker(&self) -> bool {
-        self.worker
+        let whisper_reaped = self
+            .worker
             .as_ref()
-            .is_some_and(|manager| manager.reap_if_idle())
+            .is_some_and(|manager| manager.reap_if_idle());
+        let sherpa_reaped = self
+            .sherpa_worker
+            .as_ref()
+            .is_some_and(|manager| manager.reap_if_idle());
+        whisper_reaped || sherpa_reaped
     }
 
     /// Runs a real isolated startup + `Hello` handshake against a newly activated

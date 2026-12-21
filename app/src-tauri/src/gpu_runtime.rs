@@ -21,6 +21,8 @@ use crate::gpu_worker::{WORKER_EXE, WORKER_PATH_ENV, WORKER_RUNTIME_SUBDIR};
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const WHISPER_CUDA_ID: &str = WORKER_RUNTIME_SUBDIR;
 pub const WHISPER_VULKAN_ID: &str = "whisper-vulkan";
+pub const SHERPA_CUDA_ID: &str = "sherpa-cuda";
+pub const SHERPA_WORKER_PATH_ENV: &str = "YAP_SHERPA_GPU_WORKER_PATH";
 pub const ALL_RUNTIME_IDS: &[&str] = &[WHISPER_CUDA_ID, WHISPER_VULKAN_ID];
 pub const RUNTIME_MANIFEST_ENV: &str = "YAP_GPU_RUNTIME_MANIFEST";
 pub const INSTALLED_MANIFEST_FILE: &str = "manifest.json";
@@ -204,6 +206,66 @@ pub fn builtin_manifest_for_target(id: &str, os: &str, arch: &str) -> Option<Run
                         .to_owned(),
             },
         }),
+        (SHERPA_CUDA_ID, "windows", "x86_64") => Some(RuntimeManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: SHERPA_CUDA_ID.to_owned(),
+            label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere)".to_owned(),
+            version: format!("{APP_VERSION}-sherpa-cuda13"),
+            backend: "cuda".to_owned(),
+            platform: "windows".to_owned(),
+            arch: "x86_64".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            supported_devices: vec![
+                "NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)".to_owned(),
+            ],
+            min_driver_version: "580.00".to_owned(),
+            min_app_version: APP_VERSION.to_owned(),
+            max_app_version: None,
+            download_url: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            sha256: String::new(),
+            executable: exe.to_owned(),
+            required_files: Vec::new(),
+            signing: SigningInfo {
+                worker_signer: "Yap (Azure Artifact Signing)".to_owned(),
+                third_party_signer: Some("NVIDIA Corporation".to_owned()),
+                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
+                redistribution_note:
+                    "Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker."
+                        .to_owned(),
+            },
+        }),
+        (SHERPA_CUDA_ID, "linux", "x86_64") => Some(RuntimeManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            id: SHERPA_CUDA_ID.to_owned(),
+            label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere)".to_owned(),
+            version: format!("{APP_VERSION}-sherpa-cuda13"),
+            backend: "cuda".to_owned(),
+            platform: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            supported_devices: vec![
+                "NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)".to_owned(),
+            ],
+            min_driver_version: "580.00".to_owned(),
+            min_app_version: APP_VERSION.to_owned(),
+            max_app_version: None,
+            download_url: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            sha256: String::new(),
+            executable: exe.to_owned(),
+            required_files: Vec::new(),
+            signing: SigningInfo {
+                worker_signer: "Yap release build (SHA-256 verified)".to_owned(),
+                third_party_signer: Some("NVIDIA Corporation".to_owned()),
+                license_file: Some("NVIDIA-CUDA-LICENSE.txt".to_owned()),
+                redistribution_note:
+                    "Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker."
+                        .to_owned(),
+            },
+        }),
         _ => None,
     }
 }
@@ -350,7 +412,7 @@ impl RuntimeManifest {
             if !is_safe_filename(&entry.name) {
                 return Err(format!("Invalid runtime file name: {}", entry.name));
             }
-            if is_forbidden_cpu_runtime_file(&entry.name) {
+            if self.id != SHERPA_CUDA_ID && is_forbidden_cpu_runtime_file(&entry.name) {
                 return Err(format!(
                     "Runtime package must not bundle CPU ONNX/Sherpa library {}",
                     entry.name
@@ -518,6 +580,14 @@ pub fn inspect_installed(app_data_dir: &Path, id: &str) -> InstalledRuntimeState
             return InstalledRuntimeState::External { path: candidate };
         }
     }
+    if id == SHERPA_CUDA_ID
+        && let Some(override_path) = std::env::var_os(SHERPA_WORKER_PATH_ENV)
+    {
+        let candidate = PathBuf::from(override_path);
+        if candidate.is_file() {
+            return InstalledRuntimeState::External { path: candidate };
+        }
+    }
 
     if !is_safe_id(id) {
         return InstalledRuntimeState::NotInstalled;
@@ -570,7 +640,9 @@ pub fn inspect_installed(app_data_dir: &Path, id: &str) -> InstalledRuntimeState
         return InstalledRuntimeState::Damaged { reason, disk_bytes };
     }
     for entry in &manifest.required_files {
-        if !is_safe_filename(&entry.name) || is_forbidden_cpu_runtime_file(&entry.name) {
+        if !is_safe_filename(&entry.name)
+            || (id != SHERPA_CUDA_ID && is_forbidden_cpu_runtime_file(&entry.name))
+        {
             return InstalledRuntimeState::Damaged {
                 reason: format!("Invalid file listed in runtime manifest: {}", entry.name),
                 disk_bytes,
@@ -618,7 +690,13 @@ pub fn resolve_verified_worker_binary(app_data_dir: &Path, id: &str) -> Option<P
     }
 }
 
-/// Resolves the highest-priority installed and verified optional GPU worker
+/// Resolves the verified optional Sherpa CUDA worker binary
+/// (`YAP_SHERPA_GPU_WORKER_PATH` override or `<app_data_dir>/runtimes/sherpa-cuda/`).
+pub fn resolve_verified_sherpa_worker_binary(app_data_dir: &Path) -> Option<PathBuf> {
+    resolve_verified_worker_binary(app_data_dir, SHERPA_CUDA_ID)
+}
+
+/// Resolves the highest-priority installed and verified optional Whisper GPU worker
 /// binary (`YAP_GPU_WORKER_PATH` override, then `whisper-cuda`, then
 /// `whisper-vulkan`). Never fails if runtimes are absent or damaged.
 pub fn resolve_any_verified_worker_binary(app_data_dir: &Path) -> Option<PathBuf> {
@@ -2086,7 +2164,16 @@ mod tests {
         assert_eq!(lin_vk.backend, "vulkan");
         assert_eq!(lin_vk.executable, "yap-gpu-worker");
 
+        let win_sherpa = builtin_manifest_for_target(SHERPA_CUDA_ID, "windows", "x86_64").unwrap();
+        assert_eq!(win_sherpa.backend, "cuda");
+        assert_eq!(win_sherpa.executable, "yap-gpu-worker.exe");
+
+        let lin_sherpa = builtin_manifest_for_target(SHERPA_CUDA_ID, "linux", "x86_64").unwrap();
+        assert_eq!(lin_sherpa.backend, "cuda");
+        assert_eq!(lin_sherpa.executable, "yap-gpu-worker");
+
         assert!(builtin_manifest_for_target(WHISPER_CUDA_ID, "macos", "aarch64").is_none());
+        assert!(builtin_manifest_for_target(SHERPA_CUDA_ID, "macos", "aarch64").is_none());
     }
 
     #[test]

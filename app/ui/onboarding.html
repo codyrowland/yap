@@ -35,7 +35,7 @@
             <small class="step-kicker">Step 2 of 5</small>
             <h2>Where should speech be transcribed?</h2>
             <p>You can change this any time in Settings.</p>
-            <label class="row radio choice"><input name="engine" type="radio" value="local" checked><span class="dot"></span><span>On this computer<br><small>Private and offline after downloading a Parakeet or Whisper model.</small></span><span class="tag tag-accent">Recommended</span></label>
+            <label class="row radio choice"><input name="engine" type="radio" value="local" checked><span class="dot"></span><span>On this computer<br><small>Private and offline after downloading an on-device model.</small></span><span class="tag tag-accent">Recommended</span></label>
             <label class="row radio choice"><input name="engine" type="radio" value="cloud"><span class="dot"></span><span>Cloud API<br><small>OpenAI, Groq, Fireworks AI or another OpenAI-compatible service, with your own API key.</small></span></label>
             <label class="row radio choice"><input name="engine" type="radio" value="remote"><span class="dot"></span><span>Self-hosted server<br><small>A transcription server you run on another machine.</small></span></label>
           </section>
@@ -43,7 +43,7 @@
             <small class="step-kicker">Step 3 of 5</small>
             <div id="local-setup">
               <h2>Download a model</h2>
-              <p>Pick a model to run on this computer. Parakeet is the fastest on most PCs; Whisper covers more languages. More sizes are in Settings → On-device.</p>
+              <p>Pick a model to run on this computer. Cohere Transcribe 2.0 Nano is the recommended default — fast and accurate on CPU; Whisper covers more languages. More models and GPU options are in Settings → On-device.</p>
               <div id="starter-models"></div>
             </div>
             <div id="cloud-setup" hidden>
@@ -133,8 +133,10 @@
       : 'Windows UI Automation could not start.';
     if (mac) document.getElementById('access-hint').textContent = 'To hear your talk keys and type into other apps.';
     if (linux) document.getElementById('access-hint').textContent = 'On X11 there’s nothing to grant. On Wayland, your desktop asks once to let Yap use its talk keys and paste into other apps.';
+    const DEFAULT_MODEL = 'cohere-transcribe-2.0-nano';
+    const STARTER_MODELS = [DEFAULT_MODEL, 'parakeet-tdt-0.6b-v3', 'large-v3-turbo', 'base'];
     let models = [];
-    let selectedModel = 'parakeet-tdt-0.6b-v3';
+    let selectedModel = DEFAULT_MODEL;
     let saved = null;
     const say = error => { status.textContent = String(error); };
 
@@ -236,7 +238,7 @@
     function renderModels() {
       const container = document.getElementById('starter-models');
       container.replaceChildren();
-      for (const id of ['parakeet-tdt-0.6b-v3', 'large-v3-turbo', 'base']) {
+      for (const id of STARTER_MODELS) {
         const item = models.find(model => model.id === id);
         if (!item || !item.available) continue;
         const row = document.createElement('div');
@@ -247,7 +249,7 @@
         choice.checked = selectedModel === id;
         choice.onchange = () => { selectedModel = id; renderModels(); };
         const label = document.createElement('span');
-        label.textContent = `${Models.name(item)} · ${Models.formatBytes(item.bytes)}${id === 'parakeet-tdt-0.6b-v3' ? ' · recommended, fastest' : ''}`;
+        label.textContent = `${Models.name(item)} · ${Models.formatBytes(item.bytes)}${id === DEFAULT_MODEL ? ' · recommended, fast on CPU' : ''}`;
         const action = document.createElement('button');
         action.type = 'button';
         action.className = 'btn btn-secondary';
@@ -329,7 +331,12 @@
       document.getElementById('custom-url').value = settings.customBaseUrl;
       renderCloudFields();
       const installed = models.find(item => item.path === settings.localModelPath);
-      if (installed) selectedModel = installed.id;
+      if (installed) {
+        selectedModel = installed.id;
+      } else {
+        const available = STARTER_MODELS.map(id => models.find(m => m.id === id)).filter(m => m && m.available);
+        if (available.length && !available.some(m => m.id === selectedModel)) selectedModel = available[0].id;
+      }
       for (const [index, name] of devices.entries()) {
         const option = document.createElement('option');
         option.value = index;

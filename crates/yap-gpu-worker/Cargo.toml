@@ -4,14 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = []
-cuda = ["yap-core/whisper-cuda"]
-vulkan = ["yap-core/whisper-vulkan", "whisper-rs/vulkan"]
-metal = ["yap-core/whisper-metal"]
+default = ["whisper"]
+whisper = ["yap-core/local-whisper", "dep:whisper-rs"]
+cuda = ["whisper", "yap-core/whisper-cuda"]
+vulkan = ["whisper", "yap-core/whisper-vulkan", "whisper-rs/vulkan"]
+metal = ["whisper", "yap-core/whisper-metal"]
+sherpa-cuda = ["yap-core/sherpa-cuda"]
 
 [dependencies]
 log = "=0.4.35"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
-whisper-rs = { version = "=0.16.0", features = ["log_backend"] }
-yap-core = { path = "../yap-core", features = ["local-whisper"] }
+whisper-rs = { version = "=0.16.0", features = ["log_backend"], optional = true }
+yap-core = { path = "../yap-core" }

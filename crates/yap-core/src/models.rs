@@ -207,6 +207,43 @@ const FLUID_SPEECH_PRO_VARIANT: &[VariantFile] = &[
         "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
     ),
 ];
+const FLUID_SPEECH_PRO_CLEAN_VARIANT: &[VariantFile] = &[
+    VariantFile::pinned(
+        "encoder-model.clean.int8.onnx",
+        1_293_960,
+        "cc9ffaba4d01f3ba4ca276aa7d8b38719266522b426ee093d7f60513823f5b2b",
+    ),
+    VariantFile::external_weights(
+        "encoder-model.int8.onnx.data",
+        Some(745_971_712),
+        Some("d2f8bfbb1fa399f207cde85aa3fabee0d67f6730cb31cbf31832c10de69f9c3c"),
+    ),
+    VariantFile::pinned(
+        "decoder.clean.int8.onnx",
+        4_797,
+        "38b69847defd184b0b4924d161b70cf9b454a2ba2cdf776226f74acc519a7d84",
+    ),
+    VariantFile::external_weights(
+        "decoder.int8.onnx.data",
+        Some(47_251_456),
+        Some("632c3cbf59d3e52d2f7f4dda3bf8e28c045f7a3bb3dbef0f44529ba63926efaa"),
+    ),
+    VariantFile::pinned(
+        "joiner.clean.int8.onnx",
+        2_760,
+        "397e03c1de42926dc09a82ad0db3c65de92fb3600141bf5f0ab430a4161962f6",
+    ),
+    VariantFile::external_weights(
+        "joiner.int8.onnx.data",
+        Some(6_564_352),
+        Some("7473427ab99417fae8cf7025ba11507cb5dcc223194bae2f79064dde0936d0af"),
+    ),
+    VariantFile::pinned(
+        "vocab.txt",
+        93_939,
+        "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+    ),
+];
 const COHERE_V1_FILES: &[&str] = &[
     "encoder.int8.onnx",
     "encoder.int8.onnx.data",
@@ -217,6 +254,16 @@ const COHERE_V1_VARIANT: &[VariantFile] = &[
     VariantFile::named("encoder.int8.onnx"),
     VariantFile::external_weights("encoder.int8.onnx.data", None, None),
     VariantFile::named("decoder.int8.onnx"),
+    VariantFile::named("tokens.txt"),
+];
+const COHERE_V2_VARIANT: &[VariantFile] = &[
+    VariantFile::named("cohere-encoder.int8.onnx"),
+    VariantFile::named("cohere-decoder.int8.onnx"),
+    VariantFile::named("tokens.txt"),
+];
+const COHERE_V2_FP_VARIANT: &[VariantFile] = &[
+    VariantFile::named("cohere-encoder.onnx"),
+    VariantFile::named("cohere-decoder.onnx"),
     VariantFile::named("tokens.txt"),
 ];
 const MOONSHINE_FILES: &[&str] = &[
@@ -254,7 +301,10 @@ pub fn has_external_weights(model: &Model) -> bool {
     model.files.iter().any(|file| file.external_weights)
 }
 
-pub const MODELS: [Model; 14] = [
+/// Default recommended on-device model for new installs (CPU-first, fast, high accuracy).
+pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
+
+pub const MODELS: [Model; 17] = [
     Model {
         id: "tiny",
         family: Family::Whisper,
@@ -359,11 +409,49 @@ pub const MODELS: [Model; 14] = [
             base_url: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581",
         },
         label: "Pro",
-        note: "25 European languages · detects language · dictation-tuned",
+        note: "25 European languages · verbatim · GPU-accelerated",
         filename: "",
         bytes: 800_844_602,
         sha256: "",
         files: FLUID_SPEECH_PRO_VARIANT,
+    },
+    Model {
+        id: "fluid-speech-pro-clean",
+        family: Family::FluidVoice,
+        precision: Precision::Int8,
+        source: DownloadSource::MultiFile {
+            base_url: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581",
+        },
+        label: "Pro (Clean)",
+        note: "25 European languages · removes fillers & repeats · GPU-accelerated",
+        filename: "",
+        bytes: 801_182_976,
+        sha256: "",
+        files: FLUID_SPEECH_PRO_CLEAN_VARIANT,
+    },
+    Model {
+        id: "cohere-transcribe-2.0-nano",
+        family: Family::Cohere,
+        precision: Precision::Int8,
+        source: DownloadSource::SherpaArchive,
+        label: "2.0 Nano",
+        note: "14 languages · auto-detects language · recommended, fast on CPU",
+        filename: "sherpa-onnx-cohere-transcribe-2.0-nano-int8.tar.bz2",
+        bytes: 515_904_224,
+        sha256: "9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3",
+        files: COHERE_V2_VARIANT,
+    },
+    Model {
+        id: "cohere-transcribe-2.0-nano-fp",
+        family: Family::Cohere,
+        precision: Precision::Fp32,
+        source: DownloadSource::SherpaArchive,
+        label: "2.0 Nano (GPU)",
+        note: "14 languages · auto-detects language · full precision · GPU-accelerated",
+        filename: "sherpa-onnx-cohere-transcribe-2.0-nano.tar.bz2",
+        bytes: 643_198_551,
+        sha256: "ec4960bec0400d68f454dfc506b01e6e4f6dc9722822c6789b5c769c8cf6c8bf",
+        files: COHERE_V2_FP_VARIANT,
     },
     Model {
         id: "cohere-transcribe-14-lang",
@@ -450,6 +538,20 @@ pub fn accepts_language(model: &Model) -> bool {
     model.family == Family::Whisper
         || model.family == Family::Cohere
         || model.id == "nemotron-3.5-streaming-0.6b"
+}
+
+/// True when a Sherpa model's ONNX graph benefits from and accelerates on
+/// ONNX Runtime CUDA (e.g. Fluid Speech Pro's `MatMulNBits` + FP Conv/LSTM,
+/// or floating-point Cohere/Parakeet variants). Dynamic INT8 models that rely
+/// on CPU-only unsigned ops stay on CPU.
+pub fn supports_sherpa_cuda(model: &Model) -> bool {
+    match model.family {
+        Family::FluidVoice => true,
+        Family::Parakeet | Family::Cohere => {
+            matches!(model.precision, Precision::Fp16 | Precision::Fp32)
+        }
+        Family::Whisper | Family::Moonshine | Family::Nemotron => false,
+    }
 }
 
 /// Whether a saved `local_model_path` points at a complete download: a
@@ -690,6 +792,12 @@ mod tests {
         assert_eq!(
             display_name(model("parakeet-tdt-0.6b-v3").unwrap()),
             "Parakeet TDT 0.6B v3"
+        );
+        let default_model = model(DEFAULT_MODEL_ID).expect("default model must exist in catalog");
+        assert_eq!(default_model.family, Family::Cohere);
+        assert!(
+            !supports_sherpa_cuda(default_model),
+            "default model must run on CPU without requiring GPU runtimes"
         );
     }
 

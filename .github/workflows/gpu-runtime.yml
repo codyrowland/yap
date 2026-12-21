@@ -145,3 +145,156 @@ jobs:
             crates/yap-gpu-worker/target/dist/yap-gpu-runtime-whisper-vulkan-linux-x64.json
           if-no-files-found: error
           retention-days: 14
+
+  windows-sherpa-cuda:
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARTIFACT_SIGNING_ENDPOINT: https://wus2.codesigning.azure.net/
+      ARTIFACT_SIGNING_ACCOUNT: Yap
+      ARTIFACT_SIGNING_PROFILE: yap-public
+      # Pin sherpa-onnx master commit containing Cohere Transcribe 2.0 Nano support
+      # until sherpa-onnx-sys >= 2.0.5 ships prebuilt GPU archives.
+      SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CUDA Toolkit (nvcc + cuBLAS)
+        uses: Jimver/cuda-toolkit@v0.2.28
+        with:
+          cuda: "13.0.0"
+          sub-packages: '["nvcc", "cublas", "cublas_dev", "cudart"]'
+
+      - name: Fetch cuDNN 9 redistributables (CUDA 13)
+        shell: pwsh
+        run: |
+          $cudnnDir = Join-Path $env:RUNNER_TEMP 'cudnn9'
+          New-Item -ItemType Directory -Path $cudnnDir -Force | Out-Null
+          python -m pip download --no-deps --only-binary=:all: --dest $cudnnDir nvidia-cudnn-cu13
+          $whl = Get-ChildItem $cudnnDir -Filter 'nvidia_cudnn_cu13-*.whl' | Select-Object -First 1
+          Expand-Archive -LiteralPath $whl.FullName -DestinationPath "$cudnnDir\unpacked" -Force
+          $bin = Get-ChildItem "$cudnnDir\unpacked" -Filter 'cudnn64_9.dll' -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
+          "CUDNN_BIN_DIR=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build sherpa-onnx C API with CUDA EP
+        shell: pwsh
+        run: |
+          $src = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-src'
+          $build = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-gpu-build'
+          $install = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-gpu-install'
+          git clone --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git $src
+          git -C $src checkout $env:SHERPA_ONNX_COMMIT
+          cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_INSTALL_PREFIX="$install" `
+            -DBUILD_SHARED_LIBS=ON `
+            -DSHERPA_ONNX_ENABLE_GPU=ON `
+            -DSHERPA_ONNX_ENABLE_C_API=ON `
+            -DSHERPA_ONNX_ENABLE_BINARY=OFF `
+            -DSHERPA_ONNX_ENABLE_TESTS=OFF `
+            -DSHERPA_ONNX_ENABLE_CHECK=OFF `
+            -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF `
+            -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF `
+            -DSHERPA_ONNX_ENABLE_TTS=OFF `
+            -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF `
+            -DSHERPA_ONNX_ENABLE_PYTHON=OFF
+          cmake --build $build --config Release --target install --parallel
+          # Ensure onnxruntime.lib and CUDA ORT DLLs are colocated for linking & packaging.
+          $ortLib = Get-ChildItem $build -Filter 'onnxruntime.lib' -Recurse | Select-Object -First 1
+          if ($ortLib) { Copy-Item -LiteralPath $ortLib.FullName -Destination "$install\lib\onnxruntime.lib" -Force }
+          foreach ($dll in 'onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'onnxruntime_providers_cuda.dll') {
+            $found = Get-ChildItem $build -Filter $dll -Recurse | Select-Object -First 1
+            if ($found) { Copy-Item -LiteralPath $found.FullName -Destination "$install\lib\$dll" -Force }
+          }
+          "SHERPA_GPU_LIB_DIR=$install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Log in to Azure
+        uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
+        with:
+          client-id: f62486f5-c290-4f2a-887d-6584f90997d9
+          tenant-id: 9540a51e-5fdf-4988-b964-070a537202d5
+          subscription-id: 31781dda-89fe-4e98-a62d-7dbf73c0ac41
+
+      - name: Build, sign, and package Sherpa CUDA worker runtime
+        run: app/src-tauri/windows/package-gpu-runtime.ps1 -Backend sherpa-cuda -Signed -SherpaLibDir "$env:SHERPA_GPU_LIB_DIR" -OrtCudaDir "$env:SHERPA_GPU_LIB_DIR" -CudnnBinDir "$env:CUDNN_BIN_DIR"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yap-gpu-runtime-sherpa-cuda-windows-x64
+          path: |
+            crates/yap-gpu-worker/target/dist/yap-gpu-worker-sherpa-cuda-windows-x64.zip
+            crates/yap-gpu-worker/target/dist/yap-gpu-runtime-sherpa-cuda-windows-x64.json
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-sherpa-cuda:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    env:
+      SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang jq zip python3-pip
+
+      - name: Install CUDA Toolkit (nvcc + cuBLAS)
+        uses: Jimver/cuda-toolkit@v0.2.28
+        with:
+          cuda: "13.0.0"
+          sub-packages: '["nvcc", "cublas", "cublas_dev", "cudart"]'
+
+      - name: Fetch cuDNN 9 redistributables (CUDA 13)
+        run: |
+          cudnn_dir="$RUNNER_TEMP/cudnn9"
+          mkdir -p "$cudnn_dir"
+          python3 -m pip download --no-deps --only-binary=:all: --dest "$cudnn_dir" nvidia-cudnn-cu13
+          unzip -q "$cudnn_dir"/nvidia_cudnn_cu13-*.whl -d "$cudnn_dir/unpacked"
+          cudnn_lib="$(dirname "$(find "$cudnn_dir/unpacked" -name 'libcudnn.so.9' | head -n 1)")"
+          echo "CUDNN_LIB_DIR=$cudnn_lib" >> "$GITHUB_ENV"
+
+      - name: Build sherpa-onnx C API with CUDA EP
+        run: |
+          src="$RUNNER_TEMP/sherpa-onnx-src"
+          build="$RUNNER_TEMP/sherpa-onnx-gpu-build"
+          install="$RUNNER_TEMP/sherpa-onnx-gpu-install"
+          git clone --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git "$src"
+          git -C "$src" checkout "$SHERPA_ONNX_COMMIT"
+          cmake -S "$src" -B "$build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$install" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DSHERPA_ONNX_ENABLE_GPU=ON \
+            -DSHERPA_ONNX_ENABLE_C_API=ON \
+            -DSHERPA_ONNX_ENABLE_BINARY=OFF \
+            -DSHERPA_ONNX_ENABLE_TESTS=OFF \
+            -DSHERPA_ONNX_ENABLE_CHECK=OFF \
+            -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
+            -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
+            -DSHERPA_ONNX_ENABLE_TTS=OFF \
+            -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
+            -DSHERPA_ONNX_ENABLE_PYTHON=OFF
+          cmake --build "$build" --target install -j"$(nproc)"
+          for so in libonnxruntime.so libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so; do
+            found="$(find "$build" -name "$so" | head -n 1)"
+            if [[ -n "$found" ]]; then cp -L "$found" "$install/lib/$so"; fi
+          done
+          echo "SHERPA_GPU_LIB_DIR=$install/lib" >> "$GITHUB_ENV"
+
+      - name: Build and package Linux Sherpa CUDA worker runtime
+        run: bash app/src-tauri/linux/package-gpu-runtime.sh --backend sherpa-cuda --sherpa-lib-dir "$SHERPA_GPU_LIB_DIR" --ort-cuda-dir "$SHERPA_GPU_LIB_DIR" --cudnn-lib-dir "$CUDNN_LIB_DIR"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yap-gpu-runtime-sherpa-cuda-linux-x64
+          path: |
+            crates/yap-gpu-worker/target/dist/yap-gpu-worker-sherpa-cuda-linux-x64.zip
+            crates/yap-gpu-worker/target/dist/yap-gpu-runtime-sherpa-cuda-linux-x64.json
+          if-no-files-found: error
+          retention-days: 14

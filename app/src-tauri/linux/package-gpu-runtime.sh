@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Packages optional Linux x86_64 Whisper GPU worker runtimes (CUDA or Vulkan)
-# into a standalone zip archive and versioned RuntimeManifest JSON.
+# Packages optional Linux x86_64 GPU worker runtimes (`cuda`, `vulkan`, or
+# `sherpa-cuda`) into a standalone zip archive and versioned RuntimeManifest JSON.
 #
-# Keeping GPU backends out of Yap's base AppImage prevents large CUDA
+# Keeping GPU backends out of Yap's base AppImage prevents large CUDA/cuDNN
 # dependencies or missing Vulkan loaders from affecting CPU-only users.
-# For CUDA, NVIDIA's cuBLAS shared libraries are redistributed unmodified
-# per CUDA Toolkit EULA Attachment A, alongside NVIDIA-CUDA-LICENSE.txt.
+# For CUDA, NVIDIA's cuBLAS (and cuDNN for sherpa-cuda) shared libraries are
+# redistributed unmodified per their licenses, alongside NVIDIA-CUDA-LICENSE.txt.
 set -euo pipefail
 
 BACKEND="cuda"
 SKIP_BUILD=0
 WORKER_PATH=""
 CUDA_ARCHITECTURES="75;80;86;89;120"
+SHERPA_LIB_DIR="${SHERPA_ONNX_LIB_DIR:-}"
+ORT_CUDA_DIR=""
+CUDNN_LIB_DIR="${CUDNN_PATH:-}"
 OUT_DIR=""
 DOWNLOAD_URL=""
 LOCAL_FILE_URL=0
@@ -34,6 +37,18 @@ while [[ $# -gt 0 ]]; do
       CUDA_ARCHITECTURES="$2"
       shift 2
       ;;
+    --sherpa-lib-dir)
+      SHERPA_LIB_DIR="$2"
+      shift 2
+      ;;
+    --ort-cuda-dir)
+      ORT_CUDA_DIR="$2"
+      shift 2
+      ;;
+    --cudnn-lib-dir)
+      CUDNN_LIB_DIR="$2"
+      shift 2
+      ;;
     --out-dir)
       OUT_DIR="$2"
       shift 2
@@ -53,8 +68,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$BACKEND" != "cuda" && "$BACKEND" != "vulkan" ]]; then
-  echo "--backend must be 'cuda' or 'vulkan'" >&2
+if [[ "$BACKEND" != "cuda" && "$BACKEND" != "vulkan" && "$BACKEND" != "sherpa-cuda" ]]; then
+  echo "--backend must be 'cuda', 'vulkan', or 'sherpa-cuda'" >&2
   exit 1
 fi
 
@@ -64,13 +79,18 @@ APP_VERSION="$(jq -r .version "$REPO_ROOT/app/src-tauri/tauri.conf.json")"
 WORKER_CRATE_DIR="$REPO_ROOT/crates/yap-gpu-worker"
 OUT_DIR="${OUT_DIR:-$WORKER_CRATE_DIR/target/dist}"
 
+NEEDS_CUDA=0
+if [[ "$BACKEND" == "cuda" || "$BACKEND" == "sherpa-cuda" ]]; then
+  NEEDS_CUDA=1
+fi
+
 CUDA_VERSION="13"
 CUDA_MAJOR="13"
 CUBLAS_SO=""
 CUBLAS_LT_SO=""
 CUDA_LICENSE=""
 
-if [[ "$BACKEND" == "cuda" ]]; then
+if [[ "$NEEDS_CUDA" -eq 1 ]]; then
   CUDA_ROOT="${CUDA_PATH:-/usr/local/cuda}"
   if [[ ! -d "$CUDA_ROOT" ]]; then
     echo "CUDA toolkit directory not found: $CUDA_ROOT (set CUDA_PATH)" >&2
@@ -107,6 +127,24 @@ if [[ "$BACKEND" == "cuda" ]]; then
   done
 fi
 
+if [[ "$BACKEND" == "sherpa-cuda" ]]; then
+  if [[ -z "$SHERPA_LIB_DIR" || ! -e "$SHERPA_LIB_DIR/libsherpa-onnx-c-api.so" ]]; then
+    echo "Sherpa CUDA lib directory missing libsherpa-onnx-c-api.so (pass --sherpa-lib-dir or set SHERPA_ONNX_LIB_DIR)" >&2
+    exit 1
+  fi
+  ORT_CUDA_DIR="${ORT_CUDA_DIR:-$SHERPA_LIB_DIR}"
+  for ort_so in libonnxruntime.so libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so; do
+    if [[ ! -e "$ORT_CUDA_DIR/$ort_so" ]]; then
+      echo "Missing CUDA ONNX Runtime library $ort_so in $ORT_CUDA_DIR" >&2
+      exit 1
+    fi
+  done
+  if [[ -z "$CUDNN_LIB_DIR" || ! -e "$CUDNN_LIB_DIR/libcudnn.so.9" ]]; then
+    echo "Missing cuDNN 9 libraries (libcudnn.so.9); pass --cudnn-lib-dir or set CUDNN_PATH" >&2
+    exit 1
+  fi
+fi
+
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   (
     cd "$WORKER_CRATE_DIR"
@@ -115,8 +153,14 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     if [[ "$BACKEND" == "cuda" ]]; then
       export CMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHITECTURES"
       export PATH="${CUDA_PATH:-/usr/local/cuda}/bin:$PATH"
+      cargo build --locked --release --features "$BACKEND" --target-dir "target/$BACKEND"
+    elif [[ "$BACKEND" == "sherpa-cuda" ]]; then
+      export SHERPA_ONNX_LIB_DIR="$(realpath "$SHERPA_LIB_DIR")"
+      export PATH="${CUDA_PATH:-/usr/local/cuda}/bin:$PATH"
+      cargo build --locked --release --no-default-features --features sherpa-cuda --target-dir "target/$BACKEND"
+    else
+      cargo build --locked --release --features "$BACKEND" --target-dir "target/$BACKEND"
     fi
-    cargo build --locked --release --features "$BACKEND" --target-dir "target/$BACKEND"
   )
 fi
 
@@ -127,31 +171,46 @@ if [[ ! -f "$WORKER_PATH" ]]; then
 fi
 
 # Verify shared-library isolation.
-LDD_OUT="$(ldd "$WORKER_PATH")"
-if echo "$LDD_OUT" | grep -Eiq 'libonnxruntime|libsherpa-onnx'; then
-  echo "Isolation violation: yap-gpu-worker links CPU ONNX/Sherpa libraries" >&2
-  exit 1
-fi
-if [[ "$BACKEND" == "cuda" ]]; then
-  if ! echo "$LDD_OUT" | grep -q "libcublas\.so\.$CUDA_MAJOR"; then
-    echo "Expected yap-gpu-worker to link libcublas.so.$CUDA_MAJOR" >&2
+LDD_OUT="$(LD_LIBRARY_PATH="${SHERPA_LIB_DIR:+$SHERPA_LIB_DIR:}${ORT_CUDA_DIR:+$ORT_CUDA_DIR:}${LD_LIBRARY_PATH:-}" ldd "$WORKER_PATH")"
+if [[ "$BACKEND" == "sherpa-cuda" ]]; then
+  if ! echo "$LDD_OUT" | grep -q 'libsherpa-onnx-c-api\.so'; then
+    echo "Expected sherpa-cuda yap-gpu-worker to link libsherpa-onnx-c-api.so" >&2
+    exit 1
+  fi
+  if echo "$LDD_OUT" | grep -Eiq 'libvulkan'; then
+    echo "Isolation violation: sherpa-cuda worker must not link Vulkan libraries" >&2
     exit 1
   fi
 else
-  if echo "$LDD_OUT" | grep -Eiq 'libcublas|libcudart|libcuda'; then
-    echo "Isolation violation: Vulkan worker must not link CUDA libraries" >&2
+  if echo "$LDD_OUT" | grep -Eiq 'libonnxruntime|libsherpa-onnx'; then
+    echo "Isolation violation: yap-gpu-worker links CPU ONNX/Sherpa libraries" >&2
     exit 1
   fi
-  if ! echo "$LDD_OUT" | grep -q 'libvulkan\.so\.1'; then
-    echo "Expected Vulkan yap-gpu-worker to link libvulkan.so.1" >&2
-    exit 1
+  if [[ "$BACKEND" == "cuda" ]]; then
+    if ! echo "$LDD_OUT" | grep -q "libcublas\.so\.$CUDA_MAJOR"; then
+      echo "Expected yap-gpu-worker to link libcublas.so.$CUDA_MAJOR" >&2
+      exit 1
+    fi
+  else
+    if echo "$LDD_OUT" | grep -Eiq 'libcublas|libcudart|libcuda'; then
+      echo "Isolation violation: Vulkan worker must not link CUDA libraries" >&2
+      exit 1
+    fi
+    if ! echo "$LDD_OUT" | grep -q 'libvulkan\.so\.1'; then
+      echo "Expected Vulkan yap-gpu-worker to link libvulkan.so.1" >&2
+      exit 1
+    fi
   fi
 fi
 
-RUNTIME_ID="whisper-$BACKEND"
-if [[ "$BACKEND" == "cuda" ]]; then
+if [[ "$BACKEND" == "sherpa-cuda" ]]; then
+  RUNTIME_ID="sherpa-cuda"
+  RUNTIME_VERSION="$APP_VERSION-sherpa-cuda$CUDA_VERSION"
+elif [[ "$BACKEND" == "cuda" ]]; then
+  RUNTIME_ID="whisper-cuda"
   RUNTIME_VERSION="$APP_VERSION-cuda$CUDA_VERSION"
 else
+  RUNTIME_ID="whisper-vulkan"
   RUNTIME_VERSION="$APP_VERSION-vulkan"
 fi
 ZIP_NAME="yap-gpu-worker-$RUNTIME_ID-linux-x64.zip"
@@ -188,7 +247,21 @@ add_required_file() {
 
 add_required_file "yap-gpu-worker" ""
 
-if [[ "$BACKEND" == "cuda" ]]; then
+if [[ "$BACKEND" == "sherpa-cuda" ]]; then
+  cp "$(readlink -f "$SHERPA_LIB_DIR/libsherpa-onnx-c-api.so")" "$STAGING_DIR/libsherpa-onnx-c-api.so"
+  add_required_file "libsherpa-onnx-c-api.so" ""
+  for ort_so in libonnxruntime.so libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so; do
+    cp "$(readlink -f "$ORT_CUDA_DIR/$ort_so")" "$STAGING_DIR/$ort_so"
+    add_required_file "$ort_so" "Microsoft Corporation"
+  done
+  for cudnn_path in "$CUDNN_LIB_DIR"/libcudnn*.so.9; do
+    cudnn_name="$(basename "$cudnn_path")"
+    cp "$(readlink -f "$cudnn_path")" "$STAGING_DIR/$cudnn_name"
+    add_required_file "$cudnn_name" "NVIDIA Corporation"
+  done
+fi
+
+if [[ "$NEEDS_CUDA" -eq 1 ]]; then
   # Copy resolved libraries under their SONAMEs so LD_LIBRARY_PATH finds them directly.
   cp "$CUBLAS_SO" "$STAGING_DIR/libcublas.so.$CUDA_MAJOR"
   cp "$CUBLAS_LT_SO" "$STAGING_DIR/libcublasLt.so.$CUDA_MAJOR"
@@ -217,7 +290,48 @@ fi
 
 MANIFEST_PATH="$OUT_DIR/$MANIFEST_NAME"
 
-if [[ "$BACKEND" == "cuda" ]]; then
+if [[ "$BACKEND" == "sherpa-cuda" ]]; then
+  MIN_DRIVER="525.60"
+  if [[ "$CUDA_MAJOR" -ge 13 ]]; then
+    MIN_DRIVER="580.00"
+  fi
+  jq -n \
+    --arg id "$RUNTIME_ID" \
+    --arg version "$RUNTIME_VERSION" \
+    --arg minDriver "$MIN_DRIVER" \
+    --arg minApp "$APP_VERSION" \
+    --arg url "$DOWNLOAD_URL" \
+    --argjson downloadBytes "$ZIP_BYTES" \
+    --argjson installedBytes "$INSTALLED_BYTES" \
+    --arg sha256 "$ZIP_SHA256" \
+    --argjson requiredFiles "$REQUIRED_FILES_JSON" \
+    '{
+      schemaVersion: 1,
+      id: $id,
+      label: "ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere)",
+      version: $version,
+      backend: "cuda",
+      platform: "linux",
+      arch: "x86_64",
+      protocolVersion: 1,
+      supportedDevices: ["NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)"],
+      minDriverVersion: $minDriver,
+      minAppVersion: $minApp,
+      maxAppVersion: null,
+      downloadUrl: $url,
+      downloadBytes: $downloadBytes,
+      installedBytes: $installedBytes,
+      sha256: $sha256,
+      executable: "yap-gpu-worker",
+      requiredFiles: $requiredFiles,
+      signing: {
+        workerSigner: "Yap release build (SHA-256 verified)",
+        thirdPartySigner: "NVIDIA Corporation",
+        licenseFile: "NVIDIA-CUDA-LICENSE.txt",
+        redistributionNote: "Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker."
+      }
+    }' > "$MANIFEST_PATH"
+elif [[ "$BACKEND" == "cuda" ]]; then
   MIN_DRIVER="525.60"
   if [[ "$CUDA_MAJOR" -ge 13 ]]; then
     MIN_DRIVER="580.00"

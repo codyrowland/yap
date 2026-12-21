@@ -188,7 +188,7 @@
             <div class="setting-row">
               <div class="what">
                 <strong>Hardware acceleration</strong>
-                <span id="accel-status">Using CPU. Optional GPU acceleration speeds up Whisper models.</span>
+                <span id="accel-status">Using CPU. Optional GPU acceleration speeds up Whisper, Fluid Speech, and Cohere GPU models.</span>
                 <div id="gpu-runtime-inline" style="display:flex;align-items:center;gap:10px;margin-top:8px" hidden></div>
               </div>
               <div class="seg" role="radiogroup" aria-label="Hardware acceleration">
@@ -645,9 +645,9 @@
     // Families with a runtime in Yap, in display order, and the ones planned
     // next (shown as "Coming soon" until their runtime lands).
     const FAMILIES = [
-      { id: 'parakeet', name: 'Parakeet', vendor: 'NVIDIA', langs: 'English · 25 European languages (v3) · fastest on CPU' },
+      { id: 'cohere', name: 'Cohere Transcribe', vendor: 'Cohere Labs', langs: '14 languages · recommended default on CPU · high accuracy' },
       { id: 'fluidvoice', name: 'Fluid Speech', vendor: 'FluidVoice Labs', langs: '25 European languages · dictation-tuned · detects language' },
-      { id: 'cohere', name: 'Cohere Transcribe', vendor: 'Cohere Labs', langs: '14 languages · high accuracy · uses the spoken-language setting' },
+      { id: 'parakeet', name: 'Parakeet', vendor: 'NVIDIA', langs: 'English · 25 European languages (v3) · fast on CPU' },
       { id: 'whisper', name: 'Whisper', vendor: 'OpenAI', langs: '99 languages · uses the spoken-language setting' },
       { id: 'nemotron', name: 'Nemotron Streaming', vendor: 'NVIDIA', langs: 'Text appears in the overlay while you speak' },
       { id: 'moonshine', name: 'Moonshine', vendor: 'Useful Sensors', langs: 'English · tiny, for low-power laptops' }
@@ -684,7 +684,12 @@
       pick.setAttribute('aria-checked', String(!!active));
       pick.setAttribute('aria-label', `Use ${family.name} ${model.label}`);
       pick.disabled = !model.path || !model.available;
-      pick.onclick = () => save({ localModelPath: model.path, engine: 'local' });
+      pick.onclick = async () => {
+        const ok = await save({ localModelPath: model.path, engine: 'local' });
+        if (!ok) return;
+        await refreshGpuRuntime();
+        renderAcceleration();
+      };
       const title = el('span', 'title');
       title.append(el('strong', null, model.label), el('span', null, model.available ? model.note : 'Not included in this build'));
       const actions = el('div', 'actions');

@@ -1,17 +1,21 @@
-# Packages optional Windows x64 Whisper GPU worker runtimes (CUDA or Vulkan)
-# into a standalone zip archive and versioned RuntimeManifest JSON.
+# Packages optional Windows x64 GPU worker runtimes (`cuda`, `vulkan`, or
+# `sherpa-cuda`) into a standalone zip archive and versioned RuntimeManifest JSON.
 #
-# Keeping GPU backends out of Yap's base installer prevents large CUDA
+# Keeping GPU backends out of Yap's base installer prevents large CUDA/cuDNN
 # dependencies or missing Vulkan loaders from affecting CPU-only users.
-# For CUDA, NVIDIA's cuBLAS DLLs are redistributed unmodified (never re-signed)
-# per CUDA Toolkit EULA Attachment A, alongside NVIDIA-CUDA-LICENSE.txt.
+# For CUDA, NVIDIA's cuBLAS (and cuDNN for sherpa-cuda) DLLs and Microsoft's
+# ONNX Runtime GPU DLLs are redistributed unmodified (never re-signed) per
+# their licenses, alongside NVIDIA-CUDA-LICENSE.txt.
 param(
-    [ValidateSet('cuda', 'vulkan')]
+    [ValidateSet('cuda', 'vulkan', 'sherpa-cuda')]
     [string]$Backend = 'cuda',
     [switch]$Signed,
     [switch]$SkipBuild,
     [string]$WorkerPath = '',
     [string]$CudaArchitectures = '75;80;86;89;120',
+    [string]$SherpaLibDir = '',
+    [string]$OrtCudaDir = '',
+    [string]$CudnnBinDir = '',
     [string]$OutDir = '',
     [string]$DownloadUrl = '',
     [switch]$LocalFileUrl
@@ -28,14 +32,18 @@ if (-not $OutDir) {
     $OutDir = Join-Path $workerCrateDir 'target\dist'
 }
 
+$needsCuda = ($Backend -eq 'cuda' -or $Backend -eq 'sherpa-cuda')
 $cudaVersion = '13'
 $cudaMajor = '13'
 $cudaBin = $null
 $cublasDll = $null
 $cublasLtDll = $null
 $cudaLicense = $null
+$sherpaDll = $null
+$ortDlls = @()
+$cudnnDlls = @()
 
-if ($Backend -eq 'cuda') {
+if ($needsCuda) {
     if (-not $env:CUDA_PATH -or -not (Test-Path -LiteralPath $env:CUDA_PATH)) {
         throw 'CUDA_PATH environment variable must point to an installed NVIDIA CUDA Toolkit'
     }
@@ -74,6 +82,49 @@ if ($Backend -eq 'cuda') {
     }
 }
 
+if ($Backend -eq 'sherpa-cuda') {
+    if (-not $SherpaLibDir) {
+        $SherpaLibDir = $env:SHERPA_ONNX_LIB_DIR
+    }
+    if (-not $SherpaLibDir) {
+        $localGpuLib = Join-Path $repoRoot 'crates\yap-core\target\sherpa-onnx-master\build-gpu\install\lib'
+        if (Test-Path -LiteralPath $localGpuLib) {
+            $SherpaLibDir = $localGpuLib
+        }
+    }
+    if (-not $SherpaLibDir -or -not (Test-Path -LiteralPath (Join-Path $SherpaLibDir 'sherpa-onnx-c-api.dll'))) {
+        throw 'Sherpa CUDA lib directory missing sherpa-onnx-c-api.dll (pass -SherpaLibDir or set SHERPA_ONNX_LIB_DIR)'
+    }
+    $sherpaDll = Join-Path $SherpaLibDir 'sherpa-onnx-c-api.dll'
+
+    $ortCandidates = @($OrtCudaDir, $SherpaLibDir, (Join-Path $env:APPDATA 'com.yap.desktop\runtimes\sherpa-cuda')) | Where-Object { $_ }
+    $resolvedOrtDir = $ortCandidates | Where-Object {
+        (Test-Path -LiteralPath (Join-Path $_ 'onnxruntime.dll')) -and
+        (Test-Path -LiteralPath (Join-Path $_ 'onnxruntime_providers_shared.dll')) -and
+        (Test-Path -LiteralPath (Join-Path $_ 'onnxruntime_providers_cuda.dll'))
+    } | Select-Object -First 1
+    if (-not $resolvedOrtDir) {
+        throw 'Could not locate CUDA ONNX Runtime DLLs (onnxruntime.dll, onnxruntime_providers_shared.dll, onnxruntime_providers_cuda.dll); pass -OrtCudaDir'
+    }
+    $ortDlls = @(
+        (Join-Path $resolvedOrtDir 'onnxruntime.dll'),
+        (Join-Path $resolvedOrtDir 'onnxruntime_providers_shared.dll'),
+        (Join-Path $resolvedOrtDir 'onnxruntime_providers_cuda.dll')
+    )
+
+    $cudnnCandidates = @($CudnnBinDir, $env:CUDNN_PATH, $resolvedOrtDir, (Join-Path $env:APPDATA 'com.yap.desktop\runtimes\sherpa-cuda')) | Where-Object { $_ }
+    $resolvedCudnnDir = $cudnnCandidates | Where-Object {
+        Test-Path -LiteralPath (Join-Path $_ 'cudnn64_9.dll')
+    } | Select-Object -First 1
+    if (-not $resolvedCudnnDir) {
+        throw 'Could not locate cuDNN 9 DLLs (cudnn64_9.dll); pass -CudnnBinDir or set CUDNN_PATH'
+    }
+    $cudnnDlls = @(Get-ChildItem -LiteralPath $resolvedCudnnDir -Filter 'cudnn*64_9.dll' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    if (-not $cudnnDlls -or $cudnnDlls.Count -eq 0) {
+        throw "No cudnn*64_9.dll files found in $resolvedCudnnDir"
+    }
+}
+
 if (-not $SkipBuild) {
     if (-not $env:CMAKE_C_FLAGS_RELEASE) {
         $env:CMAKE_C_FLAGS_RELEASE = '/O2 /Ob2 /DNDEBUG /MD'
@@ -87,6 +138,9 @@ if (-not $SkipBuild) {
     if ($Backend -eq 'cuda') {
         $env:CMAKE_CUDA_ARCHITECTURES = $CudaArchitectures
         $env:Path = "$cudaBin;$env:Path"
+    } elseif ($Backend -eq 'sherpa-cuda') {
+        $env:SHERPA_ONNX_LIB_DIR = (Resolve-Path -LiteralPath $SherpaLibDir).Path
+        $env:Path = "$cudaBin;$env:Path"
     } else {
         $vkBin = Join-Path $env:VULKAN_SDK 'Bin'
         if (Test-Path -LiteralPath $vkBin) {
@@ -96,7 +150,11 @@ if (-not $SkipBuild) {
 
     Push-Location $workerCrateDir
     try {
-        cargo build --locked --release --features $Backend --target-dir "target/$Backend"
+        if ($Backend -eq 'sherpa-cuda') {
+            cargo build --locked --release --no-default-features --features sherpa-cuda --target-dir "target/$Backend"
+        } else {
+            cargo build --locked --release --features $Backend --target-dir "target/$Backend"
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to build yap-gpu-worker with $Backend feature"
         }
@@ -112,40 +170,66 @@ if (-not (Test-Path -LiteralPath $WorkerPath)) {
     throw "Worker executable not found: $WorkerPath"
 }
 
-# Verify DLL isolation (no CPU ONNX Runtime / Sherpa imports in GPU worker).
+# Verify DLL isolation (Whisper workers must never import CPU ONNX/Sherpa;
+# Sherpa CUDA worker must import sherpa-onnx-c-api.dll and never Vulkan).
 $dumpbin = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' -ErrorAction SilentlyContinue |
     Select-Object -First 1 -ExpandProperty FullName
 if ($dumpbin) {
     $imports = & $dumpbin /dependents $WorkerPath | Select-String '\.dll' | ForEach-Object { $_.Line.Trim() }
-    if ($imports | Where-Object { $_ -match 'onnxruntime|sherpa-onnx' }) {
-        throw 'Isolation violation: yap-gpu-worker.exe imports CPU ONNX/Sherpa libraries'
-    }
-    if ($Backend -eq 'cuda') {
-        if (-not ($imports | Where-Object { $_ -ieq "cublas64_$cudaMajor.dll" })) {
-            throw "Expected yap-gpu-worker.exe to import cublas64_$cudaMajor.dll"
+    if ($Backend -eq 'sherpa-cuda') {
+        if (-not ($imports | Where-Object { $_ -ieq 'sherpa-onnx-c-api.dll' })) {
+            throw 'Expected sherpa-cuda yap-gpu-worker.exe to import sherpa-onnx-c-api.dll'
+        }
+        if ($imports | Where-Object { $_ -match 'vulkan' }) {
+            throw 'Isolation violation: sherpa-cuda worker must not import Vulkan libraries'
         }
     } else {
-        if ($imports | Where-Object { $_ -match 'cublas|cudart|nvcuda' }) {
-            throw 'Isolation violation: Vulkan worker must not import CUDA libraries'
+        if ($imports | Where-Object { $_ -match 'onnxruntime|sherpa-onnx' }) {
+            throw 'Isolation violation: yap-gpu-worker.exe imports CPU ONNX/Sherpa libraries'
         }
-        if (-not ($imports | Where-Object { $_ -ieq 'vulkan-1.dll' })) {
-            throw 'Expected Vulkan yap-gpu-worker.exe to import vulkan-1.dll'
+        if ($Backend -eq 'cuda') {
+            if (-not ($imports | Where-Object { $_ -ieq "cublas64_$cudaMajor.dll" })) {
+                throw "Expected yap-gpu-worker.exe to import cublas64_$cudaMajor.dll"
+            }
+        } else {
+            if ($imports | Where-Object { $_ -match 'cublas|cudart|nvcuda' }) {
+                throw 'Isolation violation: Vulkan worker must not import CUDA libraries'
+            }
+            if (-not ($imports | Where-Object { $_ -ieq 'vulkan-1.dll' })) {
+                throw 'Expected Vulkan yap-gpu-worker.exe to import vulkan-1.dll'
+            }
         }
     }
 }
 
-if ($Backend -eq 'cuda') {
-    # Verify NVIDIA's unmodified Authenticode signatures on cuBLAS DLLs.
-    foreach ($dll in $cublasDll, $cublasLtDll) {
+if ($needsCuda) {
+    # Verify NVIDIA's unmodified Authenticode signatures on cuBLAS (and cuDNN) DLLs.
+    $nvidiaDlls = @($cublasDll, $cublasLtDll) + $cudnnDlls
+    foreach ($dll in $nvidiaDlls) {
         $sig = Get-AuthenticodeSignature -LiteralPath $dll
         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=NVIDIA Corporation') {
             throw "NVIDIA Authenticode signature check failed for $dll ($($sig.Status))"
         }
     }
 }
+if ($Backend -eq 'sherpa-cuda') {
+    # Verify Microsoft's unmodified Authenticode signatures on ONNX Runtime CUDA DLLs when signed.
+    foreach ($dll in $ortDlls) {
+        $sig = Get-AuthenticodeSignature -LiteralPath $dll
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw "Microsoft Authenticode signature check failed for $dll ($($sig.Status))"
+        }
+    }
+}
 
-$runtimeId = "whisper-$Backend"
-$runtimeVersion = if ($Backend -eq 'cuda') { "$appVersion-cuda$cudaVersion" } else { "$appVersion-vulkan" }
+$runtimeId = if ($Backend -eq 'sherpa-cuda') { 'sherpa-cuda' } else { "whisper-$Backend" }
+$runtimeVersion = if ($Backend -eq 'sherpa-cuda') {
+    "$appVersion-sherpa-cuda$cudaVersion"
+} elseif ($Backend -eq 'cuda') {
+    "$appVersion-cuda$cudaVersion"
+} else {
+    "$appVersion-vulkan"
+}
 $zipName = "yap-gpu-worker-$runtimeId-windows-x64.zip"
 $manifestName = "yap-gpu-runtime-$runtimeId-windows-x64.json"
 
@@ -158,10 +242,17 @@ New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 
 $stagedWorker = Join-Path $stagingDir 'yap-gpu-worker.exe'
 Copy-Item -LiteralPath $WorkerPath -Destination $stagedWorker
-if ($Backend -eq 'cuda') {
+if ($needsCuda) {
     Copy-Item -LiteralPath $cublasDll -Destination (Join-Path $stagingDir (Split-Path -Leaf $cublasDll))
     Copy-Item -LiteralPath $cublasLtDll -Destination (Join-Path $stagingDir (Split-Path -Leaf $cublasLtDll))
     Copy-Item -LiteralPath $cudaLicense -Destination (Join-Path $stagingDir 'NVIDIA-CUDA-LICENSE.txt')
+}
+if ($Backend -eq 'sherpa-cuda') {
+    $stagedSherpa = Join-Path $stagingDir 'sherpa-onnx-c-api.dll'
+    Copy-Item -LiteralPath $sherpaDll -Destination $stagedSherpa
+    foreach ($dll in ($ortDlls + $cudnnDlls)) {
+        Copy-Item -LiteralPath $dll -Destination (Join-Path $stagingDir (Split-Path -Leaf $dll))
+    }
 }
 
 if ($Signed) {
@@ -170,6 +261,12 @@ if ($Signed) {
     if ($LASTEXITCODE -ne 0) {
         throw 'Failed to sign yap-gpu-worker.exe'
     }
+    if ($Backend -eq 'sherpa-cuda') {
+        & $signScript -Path (Join-Path $stagingDir 'sherpa-onnx-c-api.dll')
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to sign sherpa-onnx-c-api.dll'
+        }
+    }
 }
 
 $requiredEntries = @()
@@ -177,11 +274,20 @@ $installedBytes = [int64]0
 $fileSpecs = @(
     @{ Name = 'yap-gpu-worker.exe'; Signer = if ($Signed) { 'Yap (Azure Artifact Signing)' } else { $null } }
 )
-if ($Backend -eq 'cuda') {
+if ($Backend -eq 'sherpa-cuda') {
+    $fileSpecs += @{ Name = 'sherpa-onnx-c-api.dll'; Signer = if ($Signed) { 'Yap (Azure Artifact Signing)' } else { $null } }
+    foreach ($dll in $ortDlls) {
+        $fileSpecs += @{ Name = (Split-Path -Leaf $dll); Signer = 'Microsoft Corporation' }
+    }
+}
+if ($needsCuda) {
     $fileSpecs += @(
         @{ Name = (Split-Path -Leaf $cublasDll); Signer = 'NVIDIA Corporation' },
         @{ Name = (Split-Path -Leaf $cublasLtDll); Signer = 'NVIDIA Corporation' }
     )
+    foreach ($dll in $cudnnDlls) {
+        $fileSpecs += @{ Name = (Split-Path -Leaf $dll); Signer = 'NVIDIA Corporation' }
+    }
 }
 
 foreach ($spec in $fileSpecs) {
@@ -222,7 +328,19 @@ if (-not $DownloadUrl) {
     }
 }
 
-if ($Backend -eq 'cuda') {
+if ($Backend -eq 'sherpa-cuda') {
+    $manifestBackend = 'cuda'
+    $label = 'ONNX NVIDIA CUDA runtime (Fluid Speech / Cohere)'
+    $supportedDevices = @('NVIDIA GeForce / RTX GPUs (CUDA 13 + cuDNN 9)')
+    $minDriver = if ([int]$cudaMajor -ge 13) { '580.00' } else { '525.60' }
+    $signing = [ordered]@{
+        workerSigner       = if ($Signed) { 'Yap (Azure Artifact Signing)' } else { 'Unsigned local build' }
+        thirdPartySigner   = 'NVIDIA Corporation'
+        licenseFile        = 'NVIDIA-CUDA-LICENSE.txt'
+        redistributionNote = 'Isolated ONNX Runtime CUDA + NVIDIA cuBLAS & cuDNN 9 libraries for the Sherpa GPU worker.'
+    }
+} elseif ($Backend -eq 'cuda') {
+    $manifestBackend = 'cuda'
     $label = 'Whisper NVIDIA CUDA runtime'
     $supportedDevices = @('NVIDIA GeForce / RTX GPUs (CUDA compute capability 7.5+)')
     $minDriver = if ([int]$cudaMajor -ge 13) { '580.00' } else { '525.60' }
@@ -233,6 +351,7 @@ if ($Backend -eq 'cuda') {
         redistributionNote = 'Unmodified NVIDIA CUDA cuBLAS redistributables bundled per CUDA Toolkit EULA Attachment A.'
     }
 } else {
+    $manifestBackend = 'vulkan'
     $label = 'Whisper Vulkan GPU runtime'
     $supportedDevices = @('AMD, Intel, and NVIDIA GPUs with Vulkan 1.2+ drivers')
     $minDriver = ''
@@ -249,7 +368,7 @@ $manifest = [ordered]@{
     id               = $runtimeId
     label            = $label
     version          = $runtimeVersion
-    backend          = $Backend
+    backend          = $manifestBackend
     platform         = 'windows'
     arch             = 'x86_64'
     protocolVersion  = 1

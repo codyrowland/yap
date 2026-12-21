@@ -8,7 +8,7 @@
 
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::PathBuf;
-#[cfg(any(feature = "cuda", feature = "metal"))]
+#[cfg(any(feature = "cuda", feature = "sherpa-cuda", feature = "metal"))]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -30,13 +30,15 @@ fn runtime_version() -> &'static str {
         "whisper-vulkan-0.16"
     } else if cfg!(feature = "metal") {
         "whisper-metal-0.16"
+    } else if cfg!(feature = "sherpa-cuda") {
+        "sherpa-cuda-2.0"
     } else {
         "whisper-cpu-0.16"
     }
 }
 
 fn compiled_backend() -> &'static str {
-    if cfg!(feature = "cuda") {
+    if cfg!(any(feature = "cuda", feature = "sherpa-cuda")) {
         "cuda"
     } else if cfg!(feature = "vulkan") {
         "vulkan"
@@ -44,6 +46,35 @@ fn compiled_backend() -> &'static str {
         "metal"
     } else {
         "cpu"
+    }
+}
+
+/// Checks whether ONNX Runtime actually loaded its CUDA Execution Provider
+/// library into this worker process (native OS-level proof that Sherpa/ORT did
+/// not silently fall back to CPU-only initialization).
+#[cfg(feature = "sherpa-cuda")]
+fn ort_cuda_provider_loaded() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
+        }
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let ort_cuda = wide("onnxruntime_providers_cuda.dll");
+        let cublas = wide("cublas64_13.dll");
+        let cudnn = wide("cudnn64_9.dll");
+        unsafe {
+            !GetModuleHandleW(ort_cuda.as_ptr()).is_null()
+                && !GetModuleHandleW(cublas.as_ptr()).is_null()
+                && !GetModuleHandleW(cudnn.as_ptr()).is_null()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::read_to_string("/proc/self/maps").is_ok_and(|maps| {
+            maps.contains("libonnxruntime_providers_cuda.so") && maps.contains("libcublas.so")
+        })
     }
 }
 
@@ -95,24 +126,64 @@ fn resolve_execution(
     if !is_gpu_compiled() {
         return provider_info;
     }
-    let Ok(evidence) = EVIDENCE.lock() else {
-        return provider_info;
-    };
-    evidence.resolve(compiled_backend(), gpu_device, probed_adapters)
+    #[cfg(feature = "sherpa-cuda")]
+    {
+        if provider_info.backend != "cuda" {
+            return provider_info;
+        }
+        let index = gpu_device.unwrap_or(0);
+        let adapter_name = probed_adapters
+            .iter()
+            .find(|adapter| adapter.index == index)
+            .map(|adapter| adapter.name.clone())
+            .unwrap_or_else(|| format!("CUDA{index}"));
+        if ort_cuda_provider_loaded() {
+            return ExecutionInfo {
+                backend: "cuda".to_owned(),
+                device: adapter_name,
+                verified: true,
+                note: None,
+            };
+        }
+        return ExecutionInfo {
+            backend: "cuda".to_owned(),
+            device: adapter_name,
+            verified: false,
+            note: Some(
+                "ONNX Runtime CUDA provider libraries were not loaded into the worker".to_owned(),
+            ),
+        };
+    }
+    #[cfg(not(feature = "sherpa-cuda"))]
+    {
+        let Ok(evidence) = EVIDENCE.lock() else {
+            return provider_info;
+        };
+        evidence.resolve(compiled_backend(), gpu_device, probed_adapters)
+    }
 }
 
 /// Probes hardware GPU adapters for the compiled backend without requiring
 /// developer toolkits.
 fn probe_adapters() -> Vec<GpuAdapter> {
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "sherpa-cuda"))]
     {
         return probe_cuda_adapters();
     }
-    #[cfg(all(feature = "vulkan", not(feature = "cuda")))]
+    #[cfg(all(
+        feature = "vulkan",
+        not(feature = "cuda"),
+        not(feature = "sherpa-cuda")
+    ))]
     {
         return probe_vulkan_adapters();
     }
-    #[cfg(all(feature = "metal", not(feature = "cuda"), not(feature = "vulkan")))]
+    #[cfg(all(
+        feature = "metal",
+        not(feature = "cuda"),
+        not(feature = "sherpa-cuda"),
+        not(feature = "vulkan")
+    ))]
     {
         return probe_metal_adapters();
     }
@@ -120,7 +191,7 @@ fn probe_adapters() -> Vec<GpuAdapter> {
     Vec::new()
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "sherpa-cuda"))]
 fn probe_cuda_adapters() -> Vec<GpuAdapter> {
     let mut command = Command::new("nvidia-smi");
     command.args([
@@ -182,7 +253,7 @@ fn probe_metal_adapters() -> Vec<GpuAdapter> {
     }]
 }
 
-#[cfg(any(test, feature = "cuda"))]
+#[cfg(any(test, feature = "cuda", feature = "sherpa-cuda"))]
 fn parse_nvidia_smi(stdout: &str) -> Vec<GpuAdapter> {
     let mut adapters = Vec::new();
     for line in stdout.lines() {
@@ -292,6 +363,7 @@ fn main() {
     // Debug level is needed so ggml_vulkan's device enumeration and CPU-device
     // warnings reach `BackendEvidence::observe_line`.
     log::set_max_level(log::LevelFilter::Debug);
+    #[cfg(feature = "whisper")]
     whisper_rs::install_logging_hooks();
 
     let adapters = probe_adapters();

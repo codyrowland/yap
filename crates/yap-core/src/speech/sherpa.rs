@@ -58,11 +58,30 @@ pub enum TransducerLayout {
 }
 
 /// Providers compiled into the currently linked `sherpa-onnx` native library.
-/// Yap's default shared Sherpa libraries are CPU-only; passing `"cuda"` or
-/// `"directml"` to a CPU-only build causes `sherpa-onnx/csrc/session.cc` to
-/// silently fall back to CPU.
+/// Yap's default shared Sherpa libraries are CPU-only; only the optional
+/// `sherpa-cuda` worker build enables the CUDA execution provider.
 pub fn compiled_providers() -> &'static [SherpaProvider] {
-    &[SherpaProvider::Cpu]
+    if cfg!(feature = "sherpa-cuda") {
+        &[SherpaProvider::Cuda, SherpaProvider::Cpu]
+    } else {
+        &[SherpaProvider::Cpu]
+    }
+}
+
+/// Returns true when a model family + on-disk layout benefits from and supports
+/// ONNX Runtime CUDA acceleration.
+///
+/// - `FluidVoice` (Fluid Speech Pro) uses `MatMulNBits` + FP `Conv` + FP `LSTM`,
+///   which accelerate ~10x on ONNX Runtime CUDA without dynamic unsigned INT8 ops.
+/// - Floating-point `Parakeet` / `Cohere` exports accelerate on CUDA.
+/// - Dynamic INT8 `Parakeet` / `Cohere` / `Nemotron` and `Moonshine` stay on CPU.
+pub fn is_cuda_compatible(family: Family, layout: Option<TransducerLayout>) -> bool {
+    match family {
+        Family::FluidVoice => true,
+        Family::Parakeet => matches!(layout, Some(TransducerLayout::FloatingPoint { .. })),
+        Family::Cohere => matches!(layout, Some(TransducerLayout::FloatingPoint { .. })),
+        Family::Whisper | Family::Moonshine | Family::Nemotron => false,
+    }
 }
 
 /// Resolves the Sherpa execution provider strictly against `available` runtime
@@ -78,17 +97,16 @@ pub fn resolve_provider(
         return (SherpaProvider::Cpu, None);
     }
 
-    // Parakeet INT8 graphs use unsigned DynamicQuantizeLinear -> MatMulInteger /
-    // ConvInteger (217 + 48 nodes) and CPU-only DynamicQuantizeLSTM in the decoder,
-    // which fall back to CPU on CUDA EP. Never route INT8 transducers to CUDA.
-    let cuda_compatible = !matches!(layout, Some(TransducerLayout::Int8));
+    let cuda_compatible = is_cuda_compatible(family, layout);
     if cuda_compatible && available.contains(&SherpaProvider::Cuda) {
         return (SherpaProvider::Cuda, None);
     }
     if available.contains(&SherpaProvider::CoreMl) && family == Family::Parakeet {
         return (SherpaProvider::CoreMl, None);
     }
-    if available.contains(&SherpaProvider::DirectMl) && family == Family::Parakeet {
+    if available.contains(&SherpaProvider::DirectMl)
+        && matches!(family, Family::Parakeet | Family::FluidVoice)
+    {
         return (SherpaProvider::DirectMl, None);
     }
 
@@ -98,6 +116,8 @@ pub fn resolve_provider(
                 "{} INT8 weights use CPU because dynamic unsigned integer ops do not accelerate on CUDA",
                 family.name()
             ))
+        } else if !cuda_compatible {
+            Some(format!("{} runs on CPU", family.name()))
         } else {
             Some(format!(
                 "{} uses CPU in this build (matching GPU runtime not installed)",
@@ -159,9 +179,60 @@ const COHERE_LANGUAGES: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FluidLayout {
+    Verbatim,
+    Clean,
+}
+
+fn detect_fluid_layout(folder: &Path) -> Result<FluidLayout> {
+    let shared_weights = [
+        "encoder-model.int8.onnx.data",
+        "decoder.int8.onnx.data",
+        "joiner.int8.onnx.data",
+        "vocab.txt",
+    ];
+    if let Some(missing) = shared_weights
+        .iter()
+        .find(|name| !folder.join(name).is_file())
+    {
+        return Err(SpeechError::ModelNotFound(format!(
+            "The Fluid Speech model is incomplete ({missing} is missing)"
+        )));
+    }
+    let clean_graphs = [
+        "encoder-model.clean.int8.onnx",
+        "decoder.clean.int8.onnx",
+        "joiner.clean.int8.onnx",
+    ];
+    if clean_graphs.iter().all(|name| folder.join(name).is_file()) {
+        return Ok(FluidLayout::Clean);
+    }
+    let verbatim_graphs = [
+        "encoder-model.int8.onnx",
+        "decoder.int8.onnx",
+        "joiner.int8.onnx",
+    ];
+    if verbatim_graphs
+        .iter()
+        .all(|name| folder.join(name).is_file())
+    {
+        return Ok(FluidLayout::Verbatim);
+    }
+    let missing = verbatim_graphs
+        .iter()
+        .find(|name| !folder.join(name).is_file())
+        .copied()
+        .unwrap_or("encoder-model.int8.onnx");
+    Err(SpeechError::ModelNotFound(format!(
+        "The Fluid Speech model is incomplete ({missing} is missing)"
+    )))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CohereLayout {
-    V1,
-    V2,
+    V1Int8,
+    V2Int8,
+    V2Float,
 }
 
 fn detect_cohere_layout(folder: &Path) -> Result<CohereLayout> {
@@ -170,16 +241,20 @@ fn detect_cohere_layout(folder: &Path) -> Result<CohereLayout> {
             "The Cohere Transcribe model is incomplete (tokens.txt is missing)".to_owned(),
         ));
     }
+    if folder.join("cohere-encoder.onnx").is_file() && folder.join("cohere-decoder.onnx").is_file()
+    {
+        return Ok(CohereLayout::V2Float);
+    }
     if folder.join("cohere-encoder.int8.onnx").is_file()
         && folder.join("cohere-decoder.int8.onnx").is_file()
     {
-        return Ok(CohereLayout::V2);
+        return Ok(CohereLayout::V2Int8);
     }
     if folder.join("encoder.int8.onnx").is_file()
         && folder.join("encoder.int8.onnx.data").is_file()
         && folder.join("decoder.int8.onnx").is_file()
     {
-        return Ok(CohereLayout::V1);
+        return Ok(CohereLayout::V1Int8);
     }
     let missing = if !folder.join("encoder.int8.onnx").is_file() {
         "encoder.int8.onnx"
@@ -197,15 +272,15 @@ fn resolve_cohere_language(layout: CohereLayout, language: Option<&str>) -> Resu
     let Some(raw) = language.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(match layout {
             // Cohere Transcribe v1 requires an explicit language code.
-            CohereLayout::V1 => "en".to_owned(),
-            CohereLayout::V2 => "auto".to_owned(),
+            CohereLayout::V1Int8 => "en".to_owned(),
+            CohereLayout::V2Int8 | CohereLayout::V2Float => "auto".to_owned(),
         });
     };
     let lower = raw.to_ascii_lowercase();
     if lower == "auto" {
         return Ok(match layout {
-            CohereLayout::V1 => "en".to_owned(),
-            CohereLayout::V2 => "auto".to_owned(),
+            CohereLayout::V1Int8 => "en".to_owned(),
+            CohereLayout::V2Int8 | CohereLayout::V2Float => "auto".to_owned(),
         });
     }
     let base = lower.split(['-', '_']).next().unwrap_or(&lower);
@@ -256,11 +331,22 @@ impl OfflineSherpa {
                 Some(layout)
             }
             Family::FluidVoice => {
-                check_folder(family, folder)?;
+                let (encoder, decoder, joiner) = match detect_fluid_layout(folder)? {
+                    FluidLayout::Verbatim => (
+                        "encoder-model.int8.onnx",
+                        "decoder.int8.onnx",
+                        "joiner.int8.onnx",
+                    ),
+                    FluidLayout::Clean => (
+                        "encoder-model.clean.int8.onnx",
+                        "decoder.clean.int8.onnx",
+                        "joiner.clean.int8.onnx",
+                    ),
+                };
                 config.model_config.transducer = OfflineTransducerModelConfig {
-                    encoder: file(folder, "encoder-model.int8.onnx"),
-                    decoder: file(folder, "decoder.int8.onnx"),
-                    joiner: file(folder, "joiner.int8.onnx"),
+                    encoder: file(folder, encoder),
+                    decoder: file(folder, decoder),
+                    joiner: file(folder, joiner),
                 };
                 config.model_config.model_type = Some("nemo_transducer".to_owned());
                 tokens_name = "vocab.txt";
@@ -269,23 +355,34 @@ impl OfflineSherpa {
             Family::Cohere => {
                 let cohere_layout = detect_cohere_layout(folder)?;
                 let lang = resolve_cohere_language(cohere_layout, language)?;
-                let (encoder, decoder, use_v1_flags) = match cohere_layout {
-                    CohereLayout::V1 => ("encoder.int8.onnx", "decoder.int8.onnx", true),
-                    CohereLayout::V2 => (
+                let (encoder, decoder, transducer_layout) = match cohere_layout {
+                    CohereLayout::V1Int8 => (
+                        "encoder.int8.onnx",
+                        "decoder.int8.onnx",
+                        TransducerLayout::Int8,
+                    ),
+                    CohereLayout::V2Int8 => (
                         "cohere-encoder.int8.onnx",
                         "cohere-decoder.int8.onnx",
-                        false,
+                        TransducerLayout::Int8,
+                    ),
+                    CohereLayout::V2Float => (
+                        "cohere-encoder.onnx",
+                        "cohere-decoder.onnx",
+                        TransducerLayout::FloatingPoint {
+                            external_weights: false,
+                        },
                     ),
                 };
                 config.model_config.cohere_transcribe = OfflineCohereTranscribeModelConfig {
                     encoder: file(folder, encoder),
                     decoder: file(folder, decoder),
                     language: Some(lang.clone()),
-                    use_punct: use_v1_flags,
-                    use_itn: use_v1_flags,
+                    use_punct: true,
+                    use_itn: true,
                 };
                 cohere_language = Some(lang);
-                None
+                Some(transducer_layout)
             }
             Family::Moonshine => {
                 check_folder(family, folder)?;
@@ -534,7 +631,7 @@ mod tests {
         .unwrap();
         assert!(matches!(error, SpeechError::ModelNotFound(_)));
         assert!(
-            error.to_string().contains("encoder-model.int8.onnx"),
+            error.to_string().contains("encoder-model.int8.onnx.data"),
             "{error}"
         );
         let error =
@@ -563,33 +660,68 @@ mod tests {
     #[test]
     fn cohere_language_resolution_validates_v1_and_v2_codes() {
         assert_eq!(
-            resolve_cohere_language(CohereLayout::V1, None).unwrap(),
+            resolve_cohere_language(CohereLayout::V1Int8, None).unwrap(),
             "en"
         );
         assert_eq!(
-            resolve_cohere_language(CohereLayout::V1, Some("auto")).unwrap(),
+            resolve_cohere_language(CohereLayout::V1Int8, Some("auto")).unwrap(),
             "en"
         );
         assert_eq!(
-            resolve_cohere_language(CohereLayout::V2, None).unwrap(),
+            resolve_cohere_language(CohereLayout::V2Int8, None).unwrap(),
             "auto"
         );
         assert_eq!(
-            resolve_cohere_language(CohereLayout::V1, Some("en-US")).unwrap(),
+            resolve_cohere_language(CohereLayout::V2Float, None).unwrap(),
+            "auto"
+        );
+        assert_eq!(
+            resolve_cohere_language(CohereLayout::V1Int8, Some("en-US")).unwrap(),
             "en"
         );
         assert_eq!(
-            resolve_cohere_language(CohereLayout::V1, Some("FR")).unwrap(),
+            resolve_cohere_language(CohereLayout::V1Int8, Some("FR")).unwrap(),
             "fr"
         );
         assert!(matches!(
-            resolve_cohere_language(CohereLayout::V1, Some("sv")),
+            resolve_cohere_language(CohereLayout::V1Int8, Some("sv")),
             Err(SpeechError::InvalidConfig(_))
         ));
     }
 
     #[test]
     fn provider_resolution_only_selects_matching_runtimes_and_rejects_int8_on_cuda() {
+        // Fluid Speech Pro uses MatMulNBits + FP Conv/LSTM and accelerates on CUDA.
+        let (provider, note) = resolve_provider(
+            Family::FluidVoice,
+            Some(TransducerLayout::Int8),
+            Acceleration::Gpu,
+            &[SherpaProvider::Cpu, SherpaProvider::Cuda],
+        );
+        assert_eq!(provider, SherpaProvider::Cuda);
+        assert!(note.is_none());
+
+        // Dynamic INT8 Cohere stays on CPU even when CUDA is available.
+        let (provider, _) = resolve_provider(
+            Family::Cohere,
+            Some(TransducerLayout::Int8),
+            Acceleration::Gpu,
+            &[SherpaProvider::Cpu, SherpaProvider::Cuda],
+        );
+        assert_eq!(provider, SherpaProvider::Cpu);
+
+        // Floating-point Cohere selects CUDA when available.
+        let (provider, note) = resolve_provider(
+            Family::Cohere,
+            Some(TransducerLayout::FloatingPoint {
+                external_weights: false,
+            }),
+            Acceleration::Gpu,
+            &[SherpaProvider::Cpu, SherpaProvider::Cuda],
+        );
+        assert_eq!(provider, SherpaProvider::Cuda);
+        assert!(note.is_none());
+
         // CPU-only runtime never selects CUDA even when GPU is requested.
         let (provider, note) = resolve_provider(
             Family::Parakeet,

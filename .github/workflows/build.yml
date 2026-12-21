@@ -28,6 +28,33 @@ jobs:
           }
           Expand-Archive $zip -DestinationPath "$env:USERPROFILE\.cargo\bin" -Force
 
+      - name: Build sherpa-onnx C API (Cohere 2.0 Nano support)
+        # Temporary until sherpa-onnx-sys >= 2.0.5 ships prebuilts containing
+        # Cohere Transcribe 2.0 Nano support (merged after v2.0.4).
+        env:
+          SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+        run: |
+          $src = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-src'
+          $build = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-build'
+          $install = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-install'
+          git clone --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git $src
+          git -C $src checkout $env:SHERPA_ONNX_COMMIT
+          cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_INSTALL_PREFIX="$install" `
+            -DBUILD_SHARED_LIBS=ON `
+            -DSHERPA_ONNX_ENABLE_C_API=ON `
+            -DSHERPA_ONNX_ENABLE_BINARY=OFF `
+            -DSHERPA_ONNX_ENABLE_TESTS=OFF `
+            -DSHERPA_ONNX_ENABLE_CHECK=OFF `
+            -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF `
+            -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF `
+            -DSHERPA_ONNX_ENABLE_TTS=OFF `
+            -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF `
+            -DSHERPA_ONNX_ENABLE_PYTHON=OFF
+          cmake --build $build --config Release --target install --parallel
+          "SHERPA_ONNX_LIB_DIR=$install\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build application
         working-directory: app/src-tauri
         env:
@@ -90,8 +117,8 @@ jobs:
             throw 'Installed application executable missing'
           }
 
-          # Keep optional GPU worker and CUDA/Vulkan libraries out of the base installer.
-          $forbidden = $installed | Where-Object { $_.Name -match '^(yap-gpu-worker\.exe|cublas.*\.dll|cudart.*\.dll|nvcuda.*\.dll|vulkan-1\.dll)$' }
+          # Keep optional GPU worker and CUDA/cuDNN/Vulkan libraries out of the base installer.
+          $forbidden = $installed | Where-Object { $_.Name -match '^(yap-gpu-worker\.exe|cublas.*\.dll|cudart.*\.dll|cudnn.*\.dll|nvcuda.*\.dll|onnxruntime_providers_cuda\.dll|vulkan-1\.dll)$' }
           if ($forbidden) {
             throw "Base installer must not bundle GPU runtime files: $($forbidden.Name -join ', ')"
           }
@@ -169,6 +196,33 @@ jobs:
           unzip -o -q "$zip" cargo-tauri -d "$HOME/.cargo/bin"
           cargo tauri --version
 
+      - name: Build sherpa-onnx C API (Cohere 2.0 Nano support)
+        # Temporary until sherpa-onnx-sys >= 2.0.5 ships prebuilts containing
+        # Cohere Transcribe 2.0 Nano support (merged after v2.0.4).
+        env:
+          SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+        run: |
+          src="$RUNNER_TEMP/sherpa-onnx-src"
+          build="$RUNNER_TEMP/sherpa-onnx-build"
+          install="$RUNNER_TEMP/sherpa-onnx-install"
+          git clone --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git "$src"
+          git -C "$src" checkout "$SHERPA_ONNX_COMMIT"
+          cmake -S "$src" -B "$build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$install" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DSHERPA_ONNX_ENABLE_C_API=ON \
+            -DSHERPA_ONNX_ENABLE_BINARY=OFF \
+            -DSHERPA_ONNX_ENABLE_TESTS=OFF \
+            -DSHERPA_ONNX_ENABLE_CHECK=OFF \
+            -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
+            -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
+            -DSHERPA_ONNX_ENABLE_TTS=OFF \
+            -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
+            -DSHERPA_ONNX_ENABLE_PYTHON=OFF
+          cmake --build "$build" --target install -j"$(sysctl -n hw.ncpu)"
+          echo "SHERPA_ONNX_LIB_DIR=$install/lib" >> "$GITHUB_ENV"
+
       - name: Build, sign, and notarize
         working-directory: app/src-tauri
         run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked ${{ matrix.cargo-features }}
@@ -230,6 +284,33 @@ jobs:
           tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-tauri
           cargo tauri --version
 
+      - name: Build sherpa-onnx C API (Cohere 2.0 Nano support)
+        # Temporary until sherpa-onnx-sys >= 2.0.5 ships prebuilts containing
+        # Cohere Transcribe 2.0 Nano support (merged after v2.0.4).
+        env:
+          SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+        run: |
+          src="$RUNNER_TEMP/sherpa-onnx-src"
+          build="$RUNNER_TEMP/sherpa-onnx-build"
+          install="$RUNNER_TEMP/sherpa-onnx-install"
+          git clone --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git "$src"
+          git -C "$src" checkout "$SHERPA_ONNX_COMMIT"
+          cmake -S "$src" -B "$build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$install" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DSHERPA_ONNX_ENABLE_C_API=ON \
+            -DSHERPA_ONNX_ENABLE_BINARY=OFF \
+            -DSHERPA_ONNX_ENABLE_TESTS=OFF \
+            -DSHERPA_ONNX_ENABLE_CHECK=OFF \
+            -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
+            -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
+            -DSHERPA_ONNX_ENABLE_TTS=OFF \
+            -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF \
+            -DSHERPA_ONNX_ENABLE_PYTHON=OFF
+          cmake --build "$build" --target install -j"$(nproc)"
+          echo "SHERPA_ONNX_LIB_DIR=$install/lib" >> "$GITHUB_ENV"
+
       - name: Build and sign AppImage
         working-directory: app/src-tauri
         run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
@@ -239,11 +320,11 @@ jobs:
           appdir=$(ls -d app/src-tauri/target/release/bundle/appimage/*.AppDir)
           ldd "$appdir/usr/bin/yap-app" | grep -E 'libsherpa-onnx-c-api.so => .*AppDir/usr/(bin/\.\./)?lib/'
           ldd "$appdir/usr/bin/yap-app" | grep -E 'libonnxruntime.so => .*AppDir/usr/(bin/\.\./)?lib/'
-          if ldd "$appdir/usr/bin/yap-app" | grep -Eiq 'libcublas|libcudart|libcuda|libvulkan'; then
-            echo '::error::Base Linux AppImage must not link CUDA or Vulkan libraries'
+          if ldd "$appdir/usr/bin/yap-app" | grep -Eiq 'libcublas|libcudart|libcudnn|libcuda|libvulkan'; then
+            echo '::error::Base Linux AppImage must not link CUDA, cuDNN, or Vulkan libraries'
             exit 1
           fi
-          if find "$appdir" -name 'yap-gpu-worker*' -o -name 'libcublas*' -o -name 'libcudart*' | grep -q .; then
+          if find "$appdir" -name 'yap-gpu-worker*' -o -name 'libcublas*' -o -name 'libcudart*' -o -name 'libcudnn*' -o -name 'libonnxruntime_providers_cuda*' | grep -q .; then
             echo '::error::Base Linux AppImage must not bundle optional GPU runtime files'
             exit 1
           fi

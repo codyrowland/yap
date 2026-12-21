@@ -1,8 +1,10 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use tauri::{AppHandle, Emitter, Manager, State};
-use yap_app::gpu_runtime::{self, GpuRuntimeStatus, InstallPhase};
+use yap_app::gpu_runtime::{self, GpuRuntimeStatus, InstallPhase, SHERPA_CUDA_ID};
+use yap_app::models;
 use yap_app::settings::Settings;
 use yap_app::speech::Acceleration;
 
@@ -21,7 +23,38 @@ pub fn gpu_runtime_status(
     settings: State<'_, SharedSettings>,
 ) -> Result<GpuRuntimeStatus, String> {
     let data_dir = app_data_dir(&app)?;
-    let acceleration = settings.get().acceleration;
+    let current = settings.get();
+    let acceleration = current.acceleration;
+    let uses_sherpa_cuda = current
+        .local_model_path
+        .as_deref()
+        .and_then(|path| models::for_path(Path::new(path)))
+        .is_some_and(models::supports_sherpa_cuda);
+
+    if uses_sherpa_cuda {
+        if acceleration == Acceleration::Cpu {
+            return gpu_runtime::status_for(&data_dir, SHERPA_CUDA_ID, None);
+        }
+        let accel = engines.acceleration_status();
+        if let Some(adapter) = accel.adapters.first()
+            && adapter.backend == "cuda"
+        {
+            return gpu_runtime::status_for(
+                &data_dir,
+                SHERPA_CUDA_ID,
+                Some(Some((
+                    adapter.name.as_str(),
+                    adapter.driver_version.as_deref(),
+                ))),
+            );
+        }
+        let probed = gpu_runtime::probe_nvidia_gpu();
+        let probed_ref = probed
+            .as_ref()
+            .map(|(name, driver)| (name.as_str(), driver.as_deref()));
+        return gpu_runtime::status_for(&data_dir, SHERPA_CUDA_ID, Some(probed_ref));
+    }
+
     if acceleration == Acceleration::Cpu {
         // CPU-only mode skips GPU hardware probing completely.
         return gpu_runtime::select_runtime_for_host(&data_dir, false, None);
