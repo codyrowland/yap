@@ -77,6 +77,10 @@ pub fn download_model(
     }
 
     let directory = config::models_path(&app)?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
     let cancelled = Arc::new(AtomicBool::new(false));
     {
         let mut active = lock(&downloads)?;
@@ -88,9 +92,29 @@ pub fn download_model(
 
     let downloads = Arc::clone(downloads.inner());
     std::thread::spawn(move || {
+        // GGUF multimodal models (e.g. Cohere Transcribe 2.0) also need the
+        // lightweight pinned llama-server runtime (~28-31 MB) unpacked alongside them.
+        let mut extra_specs = Vec::new();
+        if models::uses_llama_server(model) {
+            if let Some(gpu_spec) = yap_app::llama_asr::preferred_gpu_spec()
+                && !yap_app::llama_asr::runtime_installed(&app_data_dir, gpu_spec.kind)
+            {
+                extra_specs.push(gpu_spec);
+            }
+            if let Some(cpu_spec) = yap_app::llama_asr::cpu_spec()
+                && !extra_specs.iter().any(|s| s.kind == cpu_spec.kind)
+                && !yap_app::llama_asr::runtime_installed(&app_data_dir, cpu_spec.kind)
+            {
+                extra_specs.push(cpu_spec);
+            }
+        }
+        let extra_bytes: u64 = extra_specs.iter().map(|spec| spec.bytes).sum();
+        let total_bytes = model.bytes.saturating_add(extra_bytes);
+
         let mut last_percent = 0;
-        let result = models::download(model, &directory, &cancelled, |downloaded| {
-            let percent = downloaded.saturating_mul(100) / model.bytes;
+        let mut completed_prefix = 0_u64;
+        let mut emit_progress = |downloaded: u64| {
+            let percent = downloaded.saturating_mul(100) / total_bytes.max(1);
             if percent > last_percent {
                 last_percent = percent;
                 let _ = app.emit(
@@ -98,17 +122,43 @@ pub fn download_model(
                     ModelProgress {
                         id: id.clone(),
                         downloaded,
-                        total: model.bytes,
+                        total: total_bytes,
                         state: "downloading",
                         error: None,
                     },
                 );
             }
-        });
-        let (state, error) = match result {
-            Ok(_) => ("ready", None),
-            Err(error) if error.is_cancelled() => ("cancelled", None),
-            Err(error) => ("error", Some(error.to_string())),
+        };
+
+        let mut runtime_err: Option<String> = None;
+        for spec in extra_specs {
+            let prefix = completed_prefix;
+            match yap_app::llama_asr::ensure_runtime(&app_data_dir, spec, &cancelled, |bytes| {
+                emit_progress(prefix.saturating_add(bytes));
+            }) {
+                Ok(_) => completed_prefix = completed_prefix.saturating_add(spec.bytes),
+                Err(error) => {
+                    runtime_err = Some(error);
+                    break;
+                }
+            }
+        }
+
+        let (state, error) = if let Some(error) = runtime_err {
+            if cancelled.load(Ordering::Relaxed) || error == "Cancelled" {
+                ("cancelled", None)
+            } else {
+                ("error", Some(error))
+            }
+        } else {
+            let prefix = completed_prefix;
+            match models::download(model, &directory, &cancelled, |downloaded| {
+                emit_progress(prefix.saturating_add(downloaded));
+            }) {
+                Ok(_) => ("ready", None),
+                Err(error) if error.is_cancelled() => ("cancelled", None),
+                Err(error) => ("error", Some(error.to_string())),
+            }
         };
         log_download(&id, state, error.as_deref());
         if let Ok(mut active) = downloads.lock() {
@@ -119,7 +169,7 @@ pub fn download_model(
             ModelProgress {
                 id,
                 downloaded: 0,
-                total: model.bytes,
+                total: total_bytes,
                 state,
                 error,
             },

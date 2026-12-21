@@ -21,6 +21,7 @@ use yap_app::gpu_worker::{
     WorkerConfig, WorkerHandshake, WorkerManager, WorkerSpeechProvider, find_sherpa_worker_binary,
     find_worker_binary,
 };
+use yap_app::llama_asr::{self, LlamaAsrProvider};
 use yap_app::models;
 use yap_app::settings::Settings;
 use yap_app::speech::{self, Acceleration, LocalEngine, SpeechConfig, SpeechProvider};
@@ -110,6 +111,7 @@ fn spawn_helper_worker(
 pub struct Engines {
     load: Loader,
     cache: LocalEngineCache,
+    app_data_dir: Option<PathBuf>,
     worker: Option<Arc<WorkerManager>>,
     sherpa_worker: Option<Arc<WorkerManager>>,
     active_sherpa_worker: AtomicBool,
@@ -121,6 +123,7 @@ impl Engines {
         Self {
             load,
             cache: LocalEngineCache::new(),
+            app_data_dir: None,
             worker: None,
             sherpa_worker: None,
             active_sherpa_worker: AtomicBool::new(false),
@@ -131,7 +134,7 @@ impl Engines {
         let log_path = app_data_dir.join("gpu-worker.log");
         let sherpa_log_path = app_data_dir.join("sherpa-gpu-worker.log");
         let data_for_whisper = app_data_dir.clone();
-        let data_for_sherpa = app_data_dir;
+        let data_for_sherpa = app_data_dir.clone();
         let manager = Arc::new(WorkerManager::new(
             Arc::new(move || find_worker_binary(&data_for_whisper)),
             Arc::new(move |binary, runtime_dir| {
@@ -152,6 +155,7 @@ impl Engines {
                 speech::load_provider(speech, language, &lookup).map_err(|error| error.to_string())
             }),
             cache: LocalEngineCache::new(),
+            app_data_dir: Some(app_data_dir),
             worker: Some(manager),
             sherpa_worker: Some(sherpa_manager),
             active_sherpa_worker: AtomicBool::new(false),
@@ -285,6 +289,68 @@ impl Engines {
                         .map_err(|error| error.to_string())?;
                         return Ok((key, provider));
                     }
+                }
+                SpeechConfig::Local {
+                    engine: LocalEngine::LlamaServer,
+                    model_id,
+                    artifact,
+                    acceleration,
+                    ..
+                } => {
+                    self.active_sherpa_worker.store(false, Ordering::Relaxed);
+                    manager.stop();
+                    if let Some(sherpa) = &self.sherpa_worker {
+                        sherpa.stop();
+                    }
+                    let data_dir = self.app_data_dir.as_deref().ok_or_else(|| {
+                        "App data directory unavailable for llama-server".to_owned()
+                    })?;
+                    let spawner: llama_asr::ProcessSpawner = Arc::new(|command| {
+                        let process = HelperProcess::spawn(command)
+                            .map_err(|error| format!("Could not start llama-server: {error}"))?;
+                        Ok(Box::new(HelperProcessGuard {
+                            process: Some(process),
+                        }))
+                    });
+                    let provider = LlamaAsrProvider::load(
+                        model_id.clone(),
+                        artifact,
+                        language,
+                        *acceleration,
+                        data_dir,
+                        &spawner,
+                        cancelled,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let exec = provider.execution_info();
+                    let runtime_ver = provider.runtime_version().to_owned();
+                    let gpu_installed = llama_asr::preferred_gpu_spec()
+                        .is_some_and(|spec| llama_asr::runtime_installed(data_dir, spec.kind));
+                    if exec.backend != "cpu" {
+                        manager.set_status(AccelerationStatus {
+                            requested: *acceleration,
+                            active_backend: exec.backend.clone(),
+                            active_device: exec.device.clone(),
+                            verified: exec.verified,
+                            worker_installed: gpu_installed,
+                            adapters: Vec::new(),
+                            runtime_version: Some(runtime_ver.clone()),
+                            fallback_reason: exec.note.clone(),
+                        });
+                    } else {
+                        manager.set_status(AccelerationStatus::cpu(
+                            *acceleration,
+                            gpu_installed,
+                            exec.note.clone(),
+                        ));
+                    }
+                    let key = EngineCacheKey::new(
+                        speech.clone(),
+                        language.map(str::to_owned),
+                        &exec,
+                        runtime_ver,
+                    );
+                    return Ok((key, Box::new(provider)));
                 }
                 SpeechConfig::Local { acceleration, .. } => {
                     self.active_sherpa_worker.store(false, Ordering::Relaxed);

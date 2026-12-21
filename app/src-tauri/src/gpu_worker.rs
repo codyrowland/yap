@@ -743,7 +743,7 @@ impl WorkerSpeechProvider {
         let artifact_present = match engine {
             LocalEngine::Whisper => artifact.is_file(),
             LocalEngine::SherpaOffline => artifact.is_dir(),
-            LocalEngine::SherpaStreaming => false,
+            LocalEngine::SherpaStreaming | LocalEngine::LlamaServer => false,
         };
         if !artifact_present {
             return Err(SpeechError::ModelNotFound(

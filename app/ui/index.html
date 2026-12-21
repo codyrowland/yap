@@ -700,7 +700,7 @@
         const bar = el('div'); const fill = el('span'); fill.style.width = download.pct + '%'; bar.append(fill);
         const doneLabel = model.family === 'whisper'
           ? download.pct + '%'
-          : (model.family === 'fluidvoice' || model.family === 'qwen3asr')
+          : (model.family === 'fluidvoice' || model.family === 'qwen3asr' || model.id === 'cohere-transcribe-2.0')
             ? 'Verifying…'
             : 'Unpacking…';
         progress.append(bar, el('span', null, download.pct >= 100 ? doneLabel : download.pct + '%'));

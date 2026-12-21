@@ -63,7 +63,7 @@ impl OpenAiCompatible {
         Self::with_key(model_id, &endpoint, api_key, language)
     }
 
-    fn with_key(
+    pub(super) fn with_key(
         model_id: String,
         endpoint: &str,
         api_key: Option<String>,

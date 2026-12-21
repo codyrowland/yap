@@ -76,6 +76,7 @@ pub enum LocalEngine {
     Whisper,
     SherpaOffline,
     SherpaStreaming,
+    LlamaServer,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -113,17 +114,21 @@ impl SpeechConfig {
             },
             |model| model.id.to_owned(),
         );
-        let engine = match model.map(|model| model.family) {
-            Some(
-                Family::Parakeet
-                | Family::FluidVoice
-                | Family::Cohere
-                | Family::Qwen3Asr
-                | Family::Moonshine,
-            ) => LocalEngine::SherpaOffline,
-            Some(Family::Nemotron) => LocalEngine::SherpaStreaming,
-            // Unknown files are treated as whisper.cpp models.
-            Some(Family::Whisper) | None => LocalEngine::Whisper,
+        let engine = if model.is_some_and(crate::models::uses_llama_server) {
+            LocalEngine::LlamaServer
+        } else {
+            match model.map(|model| model.family) {
+                Some(
+                    Family::Parakeet
+                    | Family::FluidVoice
+                    | Family::Cohere
+                    | Family::Qwen3Asr
+                    | Family::Moonshine,
+                ) => LocalEngine::SherpaOffline,
+                Some(Family::Nemotron) => LocalEngine::SherpaStreaming,
+                // Unknown files are treated as whisper.cpp models.
+                Some(Family::Whisper) | None => LocalEngine::Whisper,
+            }
         };
         Self::Local {
             engine,
@@ -267,6 +272,12 @@ pub fn load_local_config(
             language,
             *acceleration,
         )?)),
+        SpeechConfig::Local {
+            engine: LocalEngine::LlamaServer,
+            ..
+        } => Err(SpeechError::ModelUnavailable(
+            "GGUF multimodal ASR models run through the desktop llama-server helper".to_owned(),
+        )),
         #[cfg(not(all(feature = "local-whisper", feature = "local-sherpa")))]
         SpeechConfig::Local { .. } => Err(SpeechError::ModelUnavailable(
             "Selected on-device engine is not included in this build".to_owned(),
@@ -275,6 +286,20 @@ pub fn load_local_config(
             "Expected an on-device model".to_owned(),
         )),
     }
+}
+
+#[cfg(feature = "remote")]
+/// Build an OpenAI-compatible `/v1/audio/transcriptions` client against a
+/// local loopback helper process (such as `llama-server`) with an explicit key.
+pub fn load_local_http_endpoint(
+    model_id: String,
+    endpoint: &str,
+    api_key: Option<String>,
+    language: Option<&str>,
+) -> Result<Box<dyn SpeechProvider>> {
+    Ok(Box::new(openai_compatible::OpenAiCompatible::with_key(
+        model_id, endpoint, api_key, language,
+    )?))
 }
 
 #[cfg(feature = "remote")]

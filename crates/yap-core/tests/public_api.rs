@@ -20,14 +20,18 @@ fn local_paths_select_the_correct_provider_without_loading_weights() {
         assert_eq!(artifact, path);
         assert_eq!(acceleration, Acceleration::Cpu);
         assert_eq!(gpu_device, None);
-        let expected = match model.family {
-            models::Family::Whisper => LocalEngine::Whisper,
-            models::Family::Nemotron => LocalEngine::SherpaStreaming,
-            models::Family::Parakeet
-            | models::Family::FluidVoice
-            | models::Family::Cohere
-            | models::Family::Qwen3Asr
-            | models::Family::Moonshine => LocalEngine::SherpaOffline,
+        let expected = if models::uses_llama_server(model) {
+            LocalEngine::LlamaServer
+        } else {
+            match model.family {
+                models::Family::Whisper => LocalEngine::Whisper,
+                models::Family::Nemotron => LocalEngine::SherpaStreaming,
+                models::Family::Parakeet
+                | models::Family::FluidVoice
+                | models::Family::Cohere
+                | models::Family::Qwen3Asr
+                | models::Family::Moonshine => LocalEngine::SherpaOffline,
+            }
         };
         assert_eq!(engine, expected);
     }

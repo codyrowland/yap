@@ -86,6 +86,7 @@ pub enum DownloadSource {
 #[serde(rename_all = "lowercase")]
 pub enum Precision {
     Ggml,
+    Gguf,
     Int8,
     Fp16,
     Fp32,
@@ -269,6 +270,18 @@ const COHERE_V2_FP_VARIANT: &[VariantFile] = &[
     VariantFile::named("cohere-decoder.onnx"),
     VariantFile::named("tokens.txt"),
 ];
+const COHERE_V2_GGUF_VARIANT: &[VariantFile] = &[
+    VariantFile::pinned(
+        "cohere-transcribe-2.0-Q8_0.gguf",
+        160_930_880,
+        "5f116bff673ecc27741874ee67d1a21e81afac19ea6bdf0444a49d91dbf1077b",
+    ),
+    VariantFile::external_weights(
+        "mmproj-cohere-transcribe-2.0-Q8_0.gguf",
+        Some(2_105_130_240),
+        Some("0e454afa0be67a1bd0b9bd9ee04ddd3edaec613a0ba709d0ef9b067000b94a7a"),
+    ),
+];
 const QWEN3_ASR_FILES: &[&str] = &[
     "conv_frontend.onnx",
     "encoder.int8.onnx",
@@ -354,7 +367,7 @@ pub fn has_external_weights(model: &Model) -> bool {
 /// Default recommended on-device model for new installs (CPU-first, fast, high accuracy).
 pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
 
-pub const MODELS: [Model; 18] = [
+pub const MODELS: [Model; 19] = [
     Model {
         id: "tiny",
         family: Family::Whisper,
@@ -504,6 +517,20 @@ pub const MODELS: [Model; 18] = [
         files: COHERE_V2_FP_VARIANT,
     },
     Model {
+        id: "cohere-transcribe-2.0",
+        family: Family::Cohere,
+        precision: Precision::Gguf,
+        source: DownloadSource::MultiFile {
+            base_url: "https://huggingface.co/ggml-org/cohere-transcribe-2.0-GGUF/resolve/b26fe47af11efd31155c56ae45299a56840fcfb8",
+        },
+        label: "2.0 (2B)",
+        note: "14 languages · highest accuracy · CPU or GPU (Vulkan/Metal)",
+        filename: "",
+        bytes: 2_266_061_120,
+        sha256: "",
+        files: COHERE_V2_GGUF_VARIANT,
+    },
+    Model {
         id: "cohere-transcribe-14-lang",
         family: Family::Cohere,
         precision: Precision::Int8,
@@ -602,6 +629,12 @@ pub fn accepts_language(model: &Model) -> bool {
     model.family == Family::Whisper
         || model.family == Family::Cohere
         || model.id == "nemotron-3.5-streaming-0.6b"
+}
+
+/// True when `model` runs through Yap's local `llama-server` GGUF multimodal
+/// ASR runtime (e.g. Cohere Transcribe 2.0 2B).
+pub fn uses_llama_server(model: &Model) -> bool {
+    model.precision == Precision::Gguf
 }
 
 /// True when a Sherpa model's ONNX graph benefits from and accelerates on

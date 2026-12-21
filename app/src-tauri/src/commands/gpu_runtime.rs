@@ -25,11 +25,53 @@ pub fn gpu_runtime_status(
     let data_dir = app_data_dir(&app)?;
     let current = settings.get();
     let acceleration = current.acceleration;
-    let uses_sherpa_cuda = current
+    let selected_model = current
         .local_model_path
         .as_deref()
-        .and_then(|path| models::for_path(Path::new(path)))
-        .is_some_and(models::supports_sherpa_cuda);
+        .and_then(|path| models::for_path(Path::new(path)));
+
+    if selected_model.is_some_and(models::uses_llama_server) {
+        let backend = yap_app::llama_asr::preferred_gpu_spec()
+            .map(|spec| spec.kind.as_str().to_owned())
+            .unwrap_or_else(|| "cpu".to_owned());
+        let installed = yap_app::llama_asr::preferred_gpu_spec()
+            .is_some_and(|spec| yap_app::llama_asr::runtime_installed(&data_dir, spec.kind));
+        return Ok(GpuRuntimeStatus {
+            id: format!("llama-{backend}"),
+            label: format!("llama.cpp {} runtime", backend.to_ascii_uppercase()),
+            backend: backend.clone(),
+            platform_supported: yap_app::llama_asr::preferred_gpu_spec().is_some(),
+            state: if installed {
+                "built_in".to_owned()
+            } else {
+                "unavailable".to_owned()
+            },
+            available_version: Some(yap_app::llama_asr::RUNTIME_VERSION.to_owned()),
+            installed_version: installed.then(|| yap_app::llama_asr::RUNTIME_VERSION.to_owned()),
+            download_bytes: 0,
+            installed_bytes: 0,
+            disk_bytes: 0,
+            downloadable: false,
+            can_remove: false,
+            compatible_gpu_detected: installed.then_some(true),
+            detected_gpu: None,
+            min_driver_version: None,
+            supported_devices: vec![
+                "AMD, Intel, NVIDIA (Vulkan) or Apple Silicon (Metal)".to_owned(),
+            ],
+            detail: Some(if installed {
+                format!(
+                    "Uses the lightweight llama-server {} runtime installed with this model.",
+                    backend.to_ascii_uppercase()
+                )
+            } else {
+                "Download the model in Settings to install its llama-server runtime.".to_owned()
+            }),
+            signing_summary: None,
+        });
+    }
+
+    let uses_sherpa_cuda = selected_model.is_some_and(models::supports_sherpa_cuda);
 
     if uses_sherpa_cuda {
         if acceleration == Acceleration::Cpu {
