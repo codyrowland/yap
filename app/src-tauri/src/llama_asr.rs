@@ -465,6 +465,13 @@ pub struct LlamaAsrProvider {
     execution: ExecutionInfo,
     runtime_version: String,
     guard: Box<dyn ProcessGuard>,
+    model_id: String,
+    model_path: PathBuf,
+    mmproj_path: PathBuf,
+    language: Option<String>,
+    app_data_dir: PathBuf,
+    spawner: ProcessSpawner,
+    gpu_offload: bool,
 }
 
 impl LlamaAsrProvider {
@@ -709,11 +716,37 @@ impl LlamaAsrProvider {
             execution,
             runtime_version,
             guard,
+            model_id: model_id.to_owned(),
+            model_path: model_path.to_path_buf(),
+            mmproj_path: mmproj_path.to_path_buf(),
+            language: language.map(str::to_owned),
+            app_data_dir: app_data_dir.to_path_buf(),
+            spawner: Arc::clone(spawner),
+            gpu_offload,
         })
     }
 
     pub fn runtime_version(&self) -> &str {
         &self.runtime_version
+    }
+
+    fn recover_on_cpu(&mut self, cancelled: &AtomicBool, reason: Option<String>) -> Result<()> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(SpeechError::Cancelled);
+        }
+        self.guard.kill();
+        let fallback = Self::load_cpu_fallback(
+            &self.model_id,
+            &self.model_path,
+            &self.mmproj_path,
+            self.language.as_deref(),
+            &self.app_data_dir,
+            &self.spawner,
+            cancelled,
+            reason,
+        )?;
+        *self = fallback;
+        Ok(())
     }
 }
 
@@ -732,12 +765,38 @@ impl SpeechProvider for LlamaAsrProvider {
         if cancelled.load(Ordering::Relaxed) {
             return Err(SpeechError::Cancelled);
         }
-        if let Some(reason) = self.guard.exit_reason() {
-            return Err(SpeechError::Inference(format!(
+        let failure = if let Some(reason) = self.guard.exit_reason() {
+            Some(SpeechError::Inference(format!(
                 "llama-server stopped unexpectedly ({reason})"
-            )));
+            )))
+        } else {
+            match self.inner.transcribe(samples_16k_mono, cancelled) {
+                Ok(transcript) => return Ok(transcript),
+                Err(SpeechError::Cancelled) => return Err(SpeechError::Cancelled),
+                Err(error) => Some(error),
+            }
+        };
+        let error = failure.unwrap();
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(SpeechError::Cancelled);
         }
-        self.inner.transcribe(samples_16k_mono, cancelled)
+        if self.gpu_offload {
+            let reason =
+                format!("GPU llama-server failed during transcription ({error}); using CPU");
+            self.recover_on_cpu(cancelled, Some(reason))?;
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(SpeechError::Cancelled);
+            }
+            return self.inner.transcribe(samples_16k_mono, cancelled);
+        }
+        if self.guard.exit_reason().is_some() {
+            self.recover_on_cpu(cancelled, self.execution.note.clone())?;
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(SpeechError::Cancelled);
+            }
+            return self.inner.transcribe(samples_16k_mono, cancelled);
+        }
+        Err(error)
     }
 
     fn execution_info(&self) -> ExecutionInfo {
@@ -840,6 +899,142 @@ llm_load_tensors: offloaded 9/9 layers to GPU
         );
         let sw_list = "Available devices:\n  Vulkan0: Microsoft Basic Render Driver (0 MiB)\n";
         assert!(parse_list_devices(sw_list, RuntimeKind::Vulkan).is_none());
+    }
+
+    #[test]
+    fn gpu_failure_falls_back_once_to_cpu_and_cancel_never_retries() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::AtomicUsize;
+
+        struct FailingProvider;
+        impl SpeechProvider for FailingProvider {
+            fn transcribe(
+                &mut self,
+                _samples: &[f32],
+                _cancelled: &AtomicBool,
+            ) -> Result<Transcript> {
+                Err(SpeechError::Inference(
+                    "Vulkan out of device memory".to_owned(),
+                ))
+            }
+        }
+
+        struct FlagGuard {
+            killed: Arc<AtomicBool>,
+        }
+        impl ProcessGuard for FlagGuard {
+            fn exit_reason(&mut self) -> Option<String> {
+                None
+            }
+            fn kill(&mut self) {
+                self.killed.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("yap-llama-fallback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cpu_dir = runtime_dir(&dir, RuntimeKind::Cpu);
+        fs::create_dir_all(&cpu_dir).unwrap();
+        fs::write(cpu_dir.join(SERVER_EXE), b"fake").unwrap();
+        download::mark_complete(&cpu_dir).unwrap();
+
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let spawn_count_clone = Arc::clone(&spawn_count);
+        let spawner: ProcessSpawner = Arc::new(move |command| {
+            spawn_count_clone.fetch_add(1, Ordering::SeqCst);
+            let args: Vec<String> = command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let port_idx = args
+                .iter()
+                .position(|a| a == "--port")
+                .expect("missing --port");
+            let port: u16 = args[port_idx + 1].parse().expect("valid port");
+            assert!(args.windows(2).any(|w| w == ["-ngl", "0"]));
+            let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind fake llama-server");
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let _ = listener.set_nonblocking(true);
+                while !stop_thread.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = vec![0_u8; 65536];
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            let body = if req.starts_with("GET /health") {
+                                r#"{"status":"ok"}"#
+                            } else {
+                                r#"{"text":"cpu fallback ok"}"#
+                            };
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Ok(Box::new(FlagGuard { killed: stop }))
+        });
+
+        let gpu_killed = Arc::new(AtomicBool::new(false));
+        let mut provider = LlamaAsrProvider {
+            inner: Box::new(FailingProvider),
+            execution: ExecutionInfo {
+                backend: "vulkan".to_owned(),
+                device: "NVIDIA GeForce RTX 3080".to_owned(),
+                verified: true,
+                note: None,
+            },
+            runtime_version: format!("llama-{RUNTIME_VERSION}-vulkan"),
+            guard: Box::new(FlagGuard {
+                killed: Arc::clone(&gpu_killed),
+            }),
+            model_id: "cohere-transcribe-2.0".to_owned(),
+            model_path: dir.join("model.gguf"),
+            mmproj_path: dir.join("mmproj.gguf"),
+            language: Some("en".to_owned()),
+            app_data_dir: dir.clone(),
+            spawner: Arc::clone(&spawner),
+            gpu_offload: true,
+        };
+
+        // 1. Pre-cancelled call must NEVER spawn a CPU fallback.
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            provider.transcribe(&[0.0; 1600], &cancelled),
+            Err(SpeechError::Cancelled)
+        ));
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 0);
+
+        // 2. Uncancelled GPU OOM must kill the GPU server, fall back once to CPU,
+        //    and return the CPU transcript.
+        let active = AtomicBool::new(false);
+        let out = provider.transcribe(&[0.0; 1600], &active).unwrap();
+        assert_eq!(out.text, "cpu fallback ok");
+        assert!(gpu_killed.load(Ordering::SeqCst));
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.execution_info().backend, "cpu");
+        assert!(
+            provider
+                .execution_info()
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .contains("using CPU")
+        );
+
+        drop(provider);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

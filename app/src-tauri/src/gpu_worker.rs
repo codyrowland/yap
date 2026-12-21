@@ -940,11 +940,17 @@ impl SpeechProvider for WorkerSpeechProvider {
     }
 }
 
+struct CachedEngine {
+    key: EngineCacheKey,
+    engine: Box<dyn SpeechProvider>,
+    last_used: Instant,
+}
+
 /// Thread-safe cache for a single loaded local engine keyed by resolved model,
 /// language, backend, adapter, and runtime version, with generation tracking to
 /// discard stale background preloads after settings changes.
 pub struct LocalEngineCache {
-    slot: Mutex<Option<(EngineCacheKey, Box<dyn SpeechProvider>)>>,
+    slot: Mutex<Option<CachedEngine>>,
     generation: AtomicU64,
 }
 
@@ -988,12 +994,12 @@ impl LocalEngineCache {
     {
         let mut cache = self.slot.lock().map_err(|error| error.to_string())?;
         match cache.take() {
-            Some((key, engine))
-                if &key.speech == speech
-                    && &key.language == language
-                    && expected_runtime.is_none_or(|rt| key.runtime_version == rt) =>
+            Some(entry)
+                if &entry.key.speech == speech
+                    && &entry.key.language == language
+                    && expected_runtime.is_none_or(|rt| entry.key.runtime_version == rt) =>
             {
-                Ok((key, engine))
+                Ok((entry.key, entry.engine))
             }
             other => {
                 // Free the previous model before loading another one.
@@ -1024,10 +1030,10 @@ impl LocalEngineCache {
         if self.generation.load(Ordering::Acquire) != generation {
             return Ok(false);
         }
-        if let Some((key, _)) = cache.as_ref()
-            && &key.speech == speech
-            && &key.language == language
-            && expected_runtime.is_none_or(|rt| key.runtime_version == rt)
+        if let Some(entry) = cache.as_ref()
+            && &entry.key.speech == speech
+            && &entry.key.language == language
+            && expected_runtime.is_none_or(|rt| entry.key.runtime_version == rt)
         {
             return Ok(true);
         }
@@ -1038,7 +1044,11 @@ impl LocalEngineCache {
             drop(engine);
             return Ok(false);
         }
-        *cache = Some((key, engine));
+        *cache = Some(CachedEngine {
+            key,
+            engine,
+            last_used: Instant::now(),
+        });
         Ok(true)
     }
 
@@ -1057,7 +1067,37 @@ impl LocalEngineCache {
             if self.generation.load(Ordering::Acquire) != generation {
                 return false;
             }
-            *cache = Some((key, engine));
+            *cache = Some(CachedEngine {
+                key,
+                engine,
+                last_used: Instant::now(),
+            });
+            return true;
+        }
+        false
+    }
+
+    /// Drops an idle GPU-resident cached engine (such as `llama-server` or
+    /// in-process Metal) after `idle_timeout` so GPU VRAM is released when Yap
+    /// is not in use. CPU models stay warm in RAM; out-of-process Whisper and
+    /// Sherpa workers are reaped independently by `WorkerManager`.
+    pub fn reap_if_idle_gpu(&self, idle_timeout: Duration) -> bool {
+        let Ok(mut cache) = self.slot.lock() else {
+            return false;
+        };
+        let should_reap = cache.as_ref().is_some_and(|entry| {
+            let owns_gpu_memory = entry.key.backend != "cpu"
+                && (matches!(
+                    entry.key.speech,
+                    SpeechConfig::Local {
+                        engine: LocalEngine::LlamaServer,
+                        ..
+                    }
+                ) || entry.key.runtime_version.ends_with("-builtin"));
+            owns_gpu_memory && entry.last_used.elapsed() >= idle_timeout
+        });
+        if should_reap {
+            *cache = None;
             return true;
         }
         false
@@ -2136,5 +2176,98 @@ mod tests {
             "unexpected CPU fallback transcript: {}",
             cpu_out.text
         );
+    }
+
+    #[test]
+    fn local_engine_cache_reaps_idle_gpu_but_keeps_cpu_warm() {
+        struct DropTracker(Arc<AtomicBool>);
+        impl Drop for DropTracker {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        impl SpeechProvider for DropTracker {
+            fn transcribe(
+                &mut self,
+                _samples: &[f32],
+                _cancelled: &AtomicBool,
+            ) -> CoreResult<Transcript> {
+                Ok(Transcript {
+                    text: "ok".to_owned(),
+                    model_id: "test".to_owned(),
+                })
+            }
+        }
+
+        let cache = LocalEngineCache::new();
+        let generation = cache.generation();
+
+        // 1. GPU llama-server engine should be reaped once idle timeout elapses.
+        let gpu_dropped = Arc::new(AtomicBool::new(false));
+        let llama_speech = SpeechConfig::Local {
+            engine: LocalEngine::LlamaServer,
+            model_id: "cohere-transcribe-2.0".to_owned(),
+            artifact: PathBuf::from("cohere-transcribe-2.0"),
+            acceleration: Acceleration::Gpu,
+            gpu_device: None,
+        };
+        let gpu_exec = ExecutionInfo {
+            backend: "vulkan".to_owned(),
+            device: "NVIDIA GeForce RTX 3080".to_owned(),
+            verified: true,
+            note: None,
+        };
+        let gpu_key = EngineCacheKey::new(llama_speech, None, &gpu_exec, "llama-b13559-vulkan");
+        assert!(cache.keep_if_current(
+            generation,
+            gpu_key,
+            Box::new(DropTracker(Arc::clone(&gpu_dropped)))
+        ));
+        assert!(!cache.reap_if_idle_gpu(Duration::from_secs(60)));
+        assert!(!gpu_dropped.load(Ordering::SeqCst));
+        assert!(cache.reap_if_idle_gpu(Duration::ZERO));
+        assert!(gpu_dropped.load(Ordering::SeqCst));
+
+        // 2. Built-in Metal GPU engine should also be reaped when idle.
+        let metal_dropped = Arc::new(AtomicBool::new(false));
+        let whisper_speech = SpeechConfig::local_with_acceleration(
+            PathBuf::from("ggml-large-v3-turbo.bin"),
+            Acceleration::Gpu,
+            None,
+        );
+        let metal_exec = ExecutionInfo {
+            backend: "metal".to_owned(),
+            device: "Apple M3 Max".to_owned(),
+            verified: true,
+            note: None,
+        };
+        let metal_key =
+            EngineCacheKey::new(whisper_speech, None, &metal_exec, "whisper-metal-builtin");
+        assert!(cache.keep_if_current(
+            generation,
+            metal_key,
+            Box::new(DropTracker(Arc::clone(&metal_dropped)))
+        ));
+        assert!(cache.reap_if_idle_gpu(Duration::ZERO));
+        assert!(metal_dropped.load(Ordering::SeqCst));
+
+        // 3. CPU model stays warm in RAM even after idle timeout.
+        let cpu_dropped = Arc::new(AtomicBool::new(false));
+        let cpu_speech = SpeechConfig::Local {
+            engine: LocalEngine::LlamaServer,
+            model_id: "cohere-transcribe-2.0".to_owned(),
+            artifact: PathBuf::from("cohere-transcribe-2.0"),
+            acceleration: Acceleration::Cpu,
+            gpu_device: None,
+        };
+        let cpu_exec = ExecutionInfo::cpu(true, None);
+        let cpu_key = EngineCacheKey::new(cpu_speech, None, &cpu_exec, "llama-b13559-cpu");
+        assert!(cache.keep_if_current(
+            generation,
+            cpu_key,
+            Box::new(DropTracker(Arc::clone(&cpu_dropped)))
+        ));
+        assert!(!cache.reap_if_idle_gpu(Duration::ZERO));
+        assert!(!cpu_dropped.load(Ordering::SeqCst));
     }
 }

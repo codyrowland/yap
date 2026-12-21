@@ -410,10 +410,35 @@ impl Engines {
     pub(super) fn keep(
         &self,
         generation: u64,
-        key: EngineCacheKey,
+        mut key: EngineCacheKey,
         engine: Box<dyn SpeechProvider>,
     ) {
         if matches!(key.speech, SpeechConfig::Local { .. }) {
+            if let SpeechConfig::Local {
+                engine: LocalEngine::LlamaServer,
+                acceleration,
+                ..
+            } = &key.speech
+            {
+                let exec = engine.execution_info();
+                if exec.backend != key.backend {
+                    key.backend = exec.backend.clone();
+                    key.adapter = exec.device.clone();
+                    key.runtime_version =
+                        format!("llama-{}-{}", llama_asr::RUNTIME_VERSION, exec.backend);
+                    if let Some(manager) = &self.worker {
+                        let gpu_installed = self.app_data_dir.as_deref().is_some_and(|dir| {
+                            llama_asr::preferred_gpu_spec()
+                                .is_some_and(|spec| llama_asr::runtime_installed(dir, spec.kind))
+                        });
+                        manager.set_status(AccelerationStatus::cpu(
+                            *acceleration,
+                            gpu_installed,
+                            exec.note,
+                        ));
+                    }
+                }
+            }
             self.cache.keep_if_current(generation, key, engine);
         }
     }
@@ -429,7 +454,8 @@ impl Engines {
         }
     }
 
-    /// Stops any idle GPU worker to release VRAM while Yap is unused.
+    /// Stops any idle GPU worker or cached GPU-resident model (such as
+    /// `llama-server` or in-process Metal) to release VRAM while Yap is unused.
     pub fn reap_idle_worker(&self) -> bool {
         let whisper_reaped = self
             .worker
@@ -439,7 +465,10 @@ impl Engines {
             .sherpa_worker
             .as_ref()
             .is_some_and(|manager| manager.reap_if_idle());
-        whisper_reaped || sherpa_reaped
+        let cached_gpu_reaped = self
+            .cache
+            .reap_if_idle_gpu(WorkerConfig::default().idle_timeout);
+        whisper_reaped || sherpa_reaped || cached_gpu_reaped
     }
 
     /// Runs a real isolated startup + `Hello` handshake against a newly activated
