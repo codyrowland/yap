@@ -39,9 +39,9 @@ jobs:
         with:
           cuda: "13.0.0"
           method: "network"
-          sub-packages: '["nvcc", "crt", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
+          sub-packages: '["nvcc", "nvvm", "crt", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
 
-      - name: Ensure MSBuild CUDA BuildCustomizations
+      - name: Ensure MSBuild CUDA BuildCustomizations and verify nvcc
         shell: pwsh
         run: |
           $ext = Join-Path $env:CUDA_PATH 'extras\visual_studio_integration\MSBuildExtensions'
@@ -49,6 +49,9 @@ jobs:
             Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Microsoft\VC\v*\BuildCustomizations' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
               Copy-Item -Path "$ext\*" -Destination $_.FullName -Force
             }
+          }
+          foreach ($req in "$env:CUDA_PATH\nvvm\bin\cicc.exe", "$env:CUDA_PATH\include\crt\host_config.h") {
+            if (-not (Test-Path -LiteralPath $req)) { throw "CUDA Toolkit missing expected file: $req" }
           }
           "CMAKE_CUDA_FLAGS=--threads 0 --allow-unsupported-compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -250,9 +253,9 @@ jobs:
         with:
           cuda: "13.0.0"
           method: "network"
-          sub-packages: '["nvcc", "crt", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
+          sub-packages: '["nvcc", "nvvm", "crt", "cublas", "cublas_dev", "cudart", "visual_studio_integration", "documentation"]'
 
-      - name: Ensure MSBuild CUDA BuildCustomizations
+      - name: Ensure MSBuild CUDA BuildCustomizations and verify nvcc
         shell: pwsh
         run: |
           $ext = Join-Path $env:CUDA_PATH 'extras\visual_studio_integration\MSBuildExtensions'
@@ -260,6 +263,9 @@ jobs:
             Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Microsoft\VC\v*\BuildCustomizations' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
               Copy-Item -Path "$ext\*" -Destination $_.FullName -Force
             }
+          }
+          foreach ($req in "$env:CUDA_PATH\nvvm\bin\cicc.exe", "$env:CUDA_PATH\include\crt\host_config.h") {
+            if (-not (Test-Path -LiteralPath $req)) { throw "CUDA Toolkit missing expected file: $req" }
           }
           "CMAKE_CUDA_FLAGS=--threads 0 --allow-unsupported-compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
