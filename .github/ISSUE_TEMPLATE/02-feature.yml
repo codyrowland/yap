@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement, a new model, or a provider integration.
+title: '[Feature] '
+body:
+- type: markdown
+  attributes:
+    value: '**This report is public.** Use sample text and remove recordings, personal information, private URLs,
+      and API keys. [Report security or privacy vulnerabilities privately](https://github.com/codyrowland/yap/security/advisories/new).'
+- type: textarea
+  id: goal
+  attributes:
+    label: What are you trying to do?
+    description: Describe a task and where Yap gets in your way.
+    placeholder: I switch between English and Spanish calls and have to open Settings each time.
+  validations:
+    required: true
+- type: textarea
+  id: idea
+  attributes:
+    label: How would you like Yap to handle it?
+    description: A rough idea is enough.
+    placeholder: Let me switch languages from the tray menu.
+  validations:
+    required: false
+- type: textarea
+  id: context
+  attributes:
+    label: What else should we consider?
+    description: Mention workarounds, platform needs, or offline requirements. For a model or provider, link to
+      its public documentation.
+  validations:
+    required: false

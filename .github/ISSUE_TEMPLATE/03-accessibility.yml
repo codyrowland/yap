@@ -1,0 +1,31 @@
+name: Accessibility barrier
+description: Tell us where you got stuck using Yap. A short description is enough.
+title: '[Accessibility] '
+body:
+- type: markdown
+  attributes:
+    value: '**This report is public.** Use sample text and remove recordings, personal information, private URLs,
+      and API keys. [Report security or privacy vulnerabilities privately](https://github.com/codyrowland/yap/security/advisories/new).'
+- type: textarea
+  id: barrier
+  attributes:
+    label: What got in your way?
+    description: Describe the task and what made it difficult. You do not need to disclose a disability.
+    placeholder: When I toggle recording, my screen reader gives no indication that the microphone is on.
+  validations:
+    required: true
+- type: textarea
+  id: outcome
+  attributes:
+    label: What would help?
+    description: If you found a workaround, you can share it here.
+  validations:
+    required: false
+- type: textarea
+  id: setup
+  attributes:
+    label: Your setup
+    description: If useful, include your operating system, Yap version, assistive tools, input method, or display
+      settings.
+  validations:
+    required: false
