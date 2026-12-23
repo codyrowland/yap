@@ -1,0 +1,133 @@
+name: Sherpa Runtime
+
+# Builds the CPU speech libraries that apps embedding yap-core link against.
+# Started by hand only. A release is made from the files of a finished run.
+#
+# Temporary until sherpa-onnx-sys >= 2.0.5 ships prebuilts containing Cohere
+# Transcribe 2.0 Nano support (merged after v2.0.4). Keep the commit and CMake
+# options the same as build.yml.
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: windows-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            platform: x64
+            rust-target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            platform: ARM64
+            rust-target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      SHERPA_ONNX_COMMIT: bf08db5e635a17e2b16fb44fddc115a0c7b87dff
+      PACKAGE: sherpa-onnx-cpu-windows-${{ matrix.arch }}
+      PLATFORM: ${{ matrix.platform }}
+      RUST_TARGET: ${{ matrix.rust-target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build sherpa-onnx C API
+        run: |
+          $src = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-src'
+          $build = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-build'
+          $install = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-install'
+          git clone --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git $src
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone sherpa-onnx' }
+          git -C $src checkout $env:SHERPA_ONNX_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the pinned sherpa-onnx commit' }
+          cmake -S $src -B $build -A $env:PLATFORM `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_INSTALL_PREFIX="$install" `
+            -DBUILD_SHARED_LIBS=ON `
+            -DSHERPA_ONNX_ENABLE_C_API=ON `
+            -DSHERPA_ONNX_ENABLE_BINARY=OFF `
+            -DSHERPA_ONNX_ENABLE_TESTS=OFF `
+            -DSHERPA_ONNX_ENABLE_CHECK=OFF `
+            -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF `
+            -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF `
+            -DSHERPA_ONNX_ENABLE_TTS=OFF `
+            -DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF `
+            -DSHERPA_ONNX_ENABLE_PYTHON=OFF
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
+          cmake --build $build --config Release --target install --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'sherpa-onnx build failed' }
+
+      - name: Package libraries
+        run: |
+          $install = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-install'
+          $stage = Join-Path $env:RUNNER_TEMP $env:PACKAGE
+          New-Item -ItemType Directory -Force "$stage\lib", dist | Out-Null
+          foreach ($name in 'sherpa-onnx-c-api.dll', 'sherpa-onnx-c-api.lib', 'onnxruntime.dll', 'onnxruntime.lib', 'onnxruntime_providers_shared.dll') {
+            Copy-Item "$install\lib\$name" "$stage\lib" -ErrorAction Stop
+          }
+          Copy-Item "$env:RUNNER_TEMP\sherpa-onnx-src\LICENSE" "$stage\LICENSE-sherpa-onnx.txt" -ErrorAction Stop
+          $ort = Join-Path $env:RUNNER_TEMP 'sherpa-onnx-build\_deps\onnxruntime-src'
+          Copy-Item "$ort\LICENSE" "$stage\LICENSE-onnxruntime.txt" -ErrorAction Stop
+          Copy-Item "$ort\ThirdPartyNotices.txt" "$stage\ThirdPartyNotices-onnxruntime.txt" -ErrorAction Stop
+
+      - name: Transcribe speech with the packaged libraries
+        # The stock v2.0.4 libraries return no text for Cohere 2.0 Nano, so a
+        # successful build alone does not show that these work.
+        # System.Speech needs Windows PowerShell.
+        shell: powershell
+        working-directory: crates/yap-core
+        env:
+          YAP_TEST_MODEL_ID: cohere-transcribe-2.0-nano
+          YAP_TEST_RUNS: 3
+        run: |
+          $env:SHERPA_ONNX_LIB_DIR = Join-Path $env:RUNNER_TEMP "$env:PACKAGE\lib"
+          $env:YAP_TEST_MODEL_DIR = Join-Path $env:RUNNER_TEMP 'models'
+          $env:YAP_TEST_PCM = Join-Path $env:RUNNER_TEMP 'speech.f32'
+
+          Add-Type -AssemblyName System.Speech
+          $audio = New-Object System.IO.MemoryStream
+          $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono')
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $voice.SetOutputToAudioStream($audio, $format)
+          $voice.Speak('Please update the player health when the game starts, then save the file.')
+          $voice.Dispose()
+          $pcm = $audio.ToArray()
+          $samples = New-Object 'single[]' ($pcm.Length / 2)
+          for ($i = 0; $i -lt $samples.Length; $i++) { $samples[$i] = [BitConverter]::ToInt16($pcm, $i * 2) / 32768 }
+          $bytes = New-Object 'byte[]' ($samples.Length * 4)
+          [Buffer]::BlockCopy($samples, 0, $bytes, 0, $bytes.Length)
+          [IO.File]::WriteAllBytes($env:YAP_TEST_PCM, $bytes)
+
+          # Windows has its own onnxruntime.dll, which loads first unless the
+          # packaged one is beside the test program.
+          $deps = "target\$env:RUST_TARGET\debug\deps"
+          New-Item -ItemType Directory -Force $deps | Out-Null
+          Copy-Item "$env:SHERPA_ONNX_LIB_DIR\*.dll" $deps -ErrorAction Stop
+
+          rustup target add $env:RUST_TARGET
+          if ($LASTEXITCODE -ne 0) { throw "Could not install Rust target $env:RUST_TARGET" }
+          $test = 'speech::sherpa::tests::download_and_benchmark_catalog_model'
+          cargo test --locked --lib --target $env:RUST_TARGET --features local-sherpa,downloads -- --ignored --exact $test --nocapture | Tee-Object -Variable output
+          if ($LASTEXITCODE -ne 0) { throw 'The packaged libraries did not transcribe the test speech' }
+          if (-not ($output -match '1 passed')) { throw "Test not found: $test" }
+
+      - name: Archive package
+        run: |
+          $zip = "dist\$env:PACKAGE.zip"
+          Compress-Archive "$env:RUNNER_TEMP\$env:PACKAGE\*" $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content "$zip.sha256" "$hash  $env:PACKAGE.zip" -Encoding ascii
+          Get-Content "$zip.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14
