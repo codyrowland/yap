@@ -5,6 +5,8 @@ on:
     paths:
       - "crates/yap-core/**"
       - ".github/workflows/core.yml"
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -51,6 +53,17 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
           exclude-environment-credential: true
+      - name: Verify signature and timestamp
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature -LiteralPath 'target.exe'
+          $sig | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+          if ($sig.Status -ne 'Valid') {
+            throw "Signature status is $($sig.Status): $($sig.StatusMessage)"
+          }
+          if (-not $sig.TimeStamperCertificate) {
+            throw "The executable signature has no timestamp."
+          }
       - name: Upload signed target
         uses: actions/upload-artifact@v4
         with:
