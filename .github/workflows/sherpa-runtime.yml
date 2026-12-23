@@ -102,16 +102,18 @@ jobs:
           [Buffer]::BlockCopy($samples, 0, $bytes, 0, $bytes.Length)
           [IO.File]::WriteAllBytes($env:YAP_TEST_PCM, $bytes)
 
-          # Windows has its own onnxruntime.dll, which loads first unless the
-          # packaged one is beside the test program.
-          $deps = "target\$env:RUST_TARGET\debug\deps"
-          New-Item -ItemType Directory -Force $deps | Out-Null
-          Copy-Item "$env:SHERPA_ONNX_LIB_DIR\*.dll" $deps -ErrorAction Stop
-
           rustup target add $env:RUST_TARGET
           if ($LASTEXITCODE -ne 0) { throw "Could not install Rust target $env:RUST_TARGET" }
+          $messages = cargo test --locked --lib --target $env:RUST_TARGET --features local-sherpa,downloads --no-run --message-format json-render-diagnostics
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the test program' }
+          $program = $messages | ConvertFrom-Json | Where-Object { $_.executable } | Select-Object -Last 1 -ExpandProperty executable
+
+          # Windows has its own, older onnxruntime.dll, which loads first unless
+          # the packaged one is beside the test program.
+          Copy-Item "$env:SHERPA_ONNX_LIB_DIR\*.dll" (Split-Path $program) -ErrorAction Stop
+
           $test = 'speech::sherpa::tests::download_and_benchmark_catalog_model'
-          cargo test --locked --lib --target $env:RUST_TARGET --features local-sherpa,downloads -- --ignored --exact $test --nocapture | Tee-Object -Variable output
+          & $program --ignored --exact $test --nocapture | Tee-Object -Variable output
           if ($LASTEXITCODE -ne 0) { throw 'The packaged libraries did not transcribe the test speech' }
           if (-not ($output -match '1 passed')) { throw "Test not found: $test" }
 
