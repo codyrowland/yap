@@ -5,6 +5,8 @@ on:
     paths:
       - "crates/yap-core/**"
       - ".github/workflows/core.yml"
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -25,3 +27,45 @@ jobs:
         run: |
           rustup target add aarch64-linux-android aarch64-apple-ios
           cargo check --locked --lib --target aarch64-linux-android --target aarch64-apple-ios
+
+  azure_sign:
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Azure login
+        uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
+        with:
+          client-id: f62486f5-c290-4f2a-887d-6584f90997d9
+          tenant-id: 9540a51e-5fdf-4988-b964-070a537202d5
+          subscription-id: 31781dda-89fe-4e98-a62d-7dbf73c0ac41
+      - name: Sign target.exe with Azure Artifact Signing
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: https://wus2.codesigning.azure.net/
+          signing-account-name: Yap
+          certificate-profile-name: yap-public
+          files: ${{ github.workspace }}\target.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+      - name: Verify signature and timestamp
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature -LiteralPath 'target.exe'
+          $sig | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+          if ($sig.Status -ne 'Valid') {
+            throw "Signature status is $($sig.Status): $($sig.StatusMessage)"
+          }
+          if (-not $sig.TimeStamperCertificate) {
+            throw "The executable signature has no timestamp."
+          }
+      - name: Upload signed target
+        uses: actions/upload-artifact@v4
+        with:
+          name: yap-signed-target
+          path: target.exe
